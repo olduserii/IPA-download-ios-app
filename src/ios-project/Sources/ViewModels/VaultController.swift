@@ -1,0 +1,945 @@
+import Foundation
+import SwiftUI
+import MapleSAP
+
+enum CuratedListSource: String, CaseIterable, Identifiable {
+    case popular = "Популярные"
+    case custom = "Свой .txt"
+    case byIOS = "По iOS"
+
+    var id: String { rawValue }
+}
+
+@MainActor
+final class PreparedAppleLoginSession {
+    let email: String
+    let identity: MachineIdentity
+    let loginTransport: AnisetteAuthenticatedTransport
+    private let sapTransport = AppleSAPTransport()
+    private var signer: SAPSession?
+    private var closed = false
+    var endpoint: URL?
+    private(set) var expiresAt = Date.distantPast
+
+    init(email: String, cookies: [StoreCookie], anisetteHeaders: [String: String]) throws {
+        self.email = email
+        self.identity = try KeychainMachineIdentity.loadOrCreate()
+        self.loginTransport = AnisetteAuthenticatedTransport(
+            cookies: cookies,
+            isolatedConnections: true,
+            anisetteHeaders: anisetteHeaders
+        )
+    }
+
+    func canReuse(for email: String) -> Bool {
+        !closed && self.email == email && signer != nil && expiresAt > Date()
+    }
+
+    func prepare(progress: (AuthenticationStage) -> Void) async throws -> SAPSession {
+        guard !closed else { throw CancellationError() }
+        if let signer = signer {
+            progress(.prepared)
+            return signer
+        }
+        progress(.bag)
+        let config = try await SAPProtocol(transport: sapTransport).bag(identity: identity)
+        endpoint = try AuthenticationEndpoint.validate(config.authenticationURL)
+        progress(.sap)
+        let created = try SAPSession(guest: NativeSAPGuest(), transport: sapTransport)
+        signer = created
+        try await created.initialize(configuration: config, identity: identity)
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
+        expiresAt = Date().addingTimeInterval(300)
+        return created
+    }
+
+    func close() async {
+        guard !closed else { return }
+        closed = true
+        sapTransport.close()
+        loginTransport.close()
+        if let signer = signer {
+            await signer.close()
+        }
+    }
+}
+
+@MainActor
+final class VaultController: ObservableObject {
+    // MARK: - Navigation (0: Популярные, 1: Удалённые/ID, 2: Поиск, 3: Файлы IPA, 4: Аккаунт)
+    @Published var selectedTab: Int = 0
+
+    // MARK: - Popular & .txt Lists (IPA_Downloader compatible)
+    @Published var popularApps: [CuratedAppEntry] = []
+    @Published var customApps: [CuratedAppEntry] = []
+    @Published var customListRawText: String = ""
+    @Published var isSyncingPopularList: Bool = false
+    @Published var isCheckingAvailability: Bool = false
+    @Published var availabilityProgress: Double = 0
+    @Published var availabilityStatusText: String = ""
+
+    // MARK: - SideStore Anisette State
+    @Published var useSideStoreAnisette: Bool = UserDefaults.standard.object(forKey: "useSideStoreAnisette") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(useSideStoreAnisette, forKey: "useSideStoreAnisette") }
+    }
+    @Published var anisetteServers: [SideStoreAnisetteServer] = SideStoreAnisetteServer.builtInServers
+    @Published var selectedAnisetteURL: String = UserDefaults.standard.string(forKey: "selectedAnisetteURL") ?? SideStoreAnisetteServer.builtInServers[0].address {
+        didSet { UserDefaults.standard.set(selectedAnisetteURL, forKey: "selectedAnisetteURL") }
+    }
+    @Published var customAnisetteURL: String = UserDefaults.standard.string(forKey: "customAnisetteURL") ?? "" {
+        didSet { UserDefaults.standard.set(customAnisetteURL, forKey: "customAnisetteURL") }
+    }
+    @Published var anisetteStatusText: String = "Не проверено"
+    @Published var isTestingAnisette: Bool = false
+    @Published var lastAnisettePayload: SideStoreAnisettePayload?
+
+    // MARK: - Auth State
+    @Published var appleId: String = ""
+    @Published var password: String = ""
+    @Published var twoFactorCode: String = ""
+    @Published var requires2FA: Bool = false
+    @Published var isAuthenticating: Bool = false
+    @Published var isAuthenticated: Bool = false
+    @Published var activeAccount: StoreAccount?
+    @Published var authStatusText: String = "Не выполнен вход"
+    @Published var authErrorText: String = ""
+
+    // MARK: - Deleted App / Extractor State
+    @Published var appInput: String = ""
+    @Published var manualVersionInput: String = ""
+    @Published var isInspecting: Bool = false
+    @Published var resolvedApp: ResolvedAppBundle?
+    @Published var inspectedInputAvailability: AppAvailabilityStatus = .unchecked
+    @Published var inspectedInputIconURL: String?
+    @Published var extractorStatusText: String = ""
+    @Published var extractorErrorText: String = ""
+
+    // MARK: - Download State
+    @Published var isDownloading: Bool = false
+    @Published var downloadProgress: Double = 0
+    @Published var downloadDetailText: String = ""
+    @Published var activeDownloadTitle: String = ""
+    @Published var lastCompletedRecord: DownloadRecord?
+    @Published var downloads: [DownloadRecord] = []
+
+    // MARK: - Catalog Search State
+    @Published var searchQuery: String = ""
+    @Published var searchCountry: String = "ru"
+    @Published var searchResults: [ITunesSearchItem] = []
+    @Published var isSearching: Bool = false
+
+    // MARK: - Logs
+    @Published var logs: [VaultLogEntry] = []
+
+    private let anisetteClient = SideStoreAnisetteClient()
+    private let catalogService = AppCatalogService()
+    private var storeSession: StoreSession?
+    private var storeTransport: AnisetteAuthenticatedTransport?
+    private var preparedLogin: PreparedAppleLoginSession?
+    private var pendingCookies: [StoreCookie] = []
+    private var authTask: Task<Void, Never>?
+    private var downloadTask: Task<Void, Never>?
+    private var searchTask: Task<Void, Never>?
+    private var availabilityTask: Task<Void, Never>?
+    private var didBootstrap = false
+
+    var availableCustomIOSVersions: [Int] {
+        var set = Set<Int>()
+        for entry in customApps {
+            for ios in entry.iosVersionMap.keys {
+                set.insert(ios)
+            }
+        }
+        return set.sorted()
+    }
+
+    func bootstrap() {
+        guard !didBootstrap else { return }
+        didBootstrap = true
+        downloads = DownloadRecord.loadAll()
+        popularApps = catalogService.loadBundledOrCachedPopularList()
+        customListRawText = catalogService.loadCustomListRawText()
+        customApps = catalogService.loadCustomList()
+        restoreSavedAccount()
+
+        log(.info, category: "List", "Загружено приложений: популярные \(popularApps.count), свой .txt \(customApps.count)")
+
+        Task {
+            await refreshAnisetteServers()
+        }
+
+        // Automatically check initial batch of popular + custom apps so icons & deleted badges appear right away
+        let initialUnchecked = (customApps + Array(popularApps.prefix(80)))
+            .filter { $0.status == .unchecked }
+            .map(\.id)
+        if !initialUnchecked.isEmpty {
+            checkAvailability(appIDs: initialUnchecked, label: "Быстрая проверка популярных")
+        }
+    }
+
+    // MARK: - Logging (redacted)
+    func log(_ level: VaultLogEntry.Level, category: String, _ message: String) {
+        var clean = message
+        for secret in [password, activeAccount?.passwordToken ?? "", activeAccount?.dsid ?? ""] where !secret.isEmpty {
+            clean = clean.replacingOccurrences(of: secret, with: "[redacted]")
+        }
+        let entry = VaultLogEntry(timestamp: Date(), level: level, category: category, message: clean)
+        logs.insert(entry, at: 0)
+        if logs.count > 250 {
+            logs.removeLast(logs.count - 250)
+        }
+    }
+
+    var formattedLogsText: String {
+        logs.reversed().map { "[\($0.formattedTime)] [\($0.level.rawValue)] [\($0.category)] \($0.message)" }.joined(separator: "\n")
+    }
+
+    // MARK: - Popular & .txt Lists + Deleted-Status Checker
+    func syncPopularListFromGitHub() {
+        guard !isSyncingPopularList else { return }
+        isSyncingPopularList = true
+        availabilityStatusText = "Загрузка AppsList.txt с GitHub…"
+        Task {
+            defer { isSyncingPopularList = false }
+            do {
+                let updated = try await catalogService.syncPopularListFromGitHub()
+                popularApps = updated
+                availabilityStatusText = "Список обновлён: \(updated.count) приложений"
+                log(.success, category: "List", "Синхронизирован AppsList.txt с GitHub (\(updated.count) шт.)")
+                let unchecked = updated.prefix(160).filter { $0.status == .unchecked }.map(\.id)
+                if !unchecked.isEmpty {
+                    checkAvailability(appIDs: unchecked, label: "Проверка новых позиций")
+                }
+            } catch {
+                availabilityStatusText = "Не удалось загрузить AppsList.txt"
+                log(.error, category: "List", "Ошибка загрузки AppsList.txt: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func saveCustomListText(_ text: String) {
+        do {
+            let parsed = try catalogService.saveCustomListRawText(text)
+            customListRawText = text
+            customApps = parsed
+            availabilityStatusText = "Сохранён свой .txt: \(parsed.count) шт."
+            log(.success, category: "List", "Обновлён AppsListCustom.txt (\(parsed.count) приложений)")
+            if !parsed.isEmpty {
+                checkAvailability(appIDs: parsed.map(\.id), label: "Проверка своего .txt")
+            }
+        } catch {
+            availabilityStatusText = "Ошибка сохранения .txt"
+            log(.error, category: "List", "Ошибка сохранения AppsListCustom.txt: \(error.localizedDescription)")
+        }
+    }
+
+    func importCustomTxtFile(url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        do {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            saveCustomListText(text)
+            log(.success, category: "List", "Импортирован файл \(url.lastPathComponent)")
+        } catch {
+            availabilityStatusText = "Не удалось прочитать файл .txt"
+            log(.error, category: "List", "Ошибка чтения .txt: \(error.localizedDescription)")
+        }
+    }
+
+    func checkAvailabilityForSource(_ source: CuratedListSource, onlyUnchecked: Bool = false) {
+        let items: [CuratedAppEntry]
+        switch source {
+        case .popular:
+            items = popularApps
+        case .custom:
+            items = customApps
+        case .byIOS:
+            items = customApps.filter { !$0.iosVersionMap.isEmpty }
+        }
+        let targetIDs = (onlyUnchecked ? items.filter { $0.status == .unchecked } : items).map(\.id)
+        guard !targetIDs.isEmpty else {
+            availabilityStatusText = "Все приложения уже проверены"
+            return
+        }
+        checkAvailability(appIDs: targetIDs, label: "Проверка: \(source.rawValue)")
+    }
+
+    func checkAvailability(appIDs: [String], label: String) {
+        availabilityTask?.cancel()
+        var seen = Set<String>()
+        let uniqueIDs = appIDs.filter { seen.insert($0).inserted }
+        guard !uniqueIDs.isEmpty else { return }
+
+        isCheckingAvailability = true
+        availabilityProgress = 0
+        availabilityStatusText = "\(label) (0/\(uniqueIDs.count))…"
+
+        let idSet = Set(uniqueIDs)
+        markChecking(ids: idSet)
+
+        availabilityTask = Task {
+            defer {
+                isCheckingAvailability = false
+                availabilityTask = nil
+            }
+            let updates = await catalogService.checkAvailability(appIDs: uniqueIDs, chunkSize: 80) { [weak self] chunk, processed, total in
+                Task { @MainActor in
+                    guard let self = self else { return }
+                    self.applyMetadataUpdates(chunk)
+                    self.availabilityProgress = Double(processed) / Double(max(1, total))
+                    self.availabilityStatusText = "\(label): \(processed) / \(total)"
+                }
+            }
+            if !Task.isCancelled {
+                applyMetadataUpdates(updates)
+                let deletedCount = updates.values.filter { $0.status.isDeleted }.count
+                availabilityProgress = 1.0
+                availabilityStatusText = "Проверено \(updates.count) • удалённых: \(deletedCount)"
+                log(.success, category: "Check", "Проверено \(updates.count) приложений (удалённых/нет в RU: \(deletedCount))")
+            }
+        }
+    }
+
+    func cancelAvailabilityCheck() {
+        availabilityTask?.cancel()
+        isCheckingAvailability = false
+        availabilityStatusText = "Проверка остановлена"
+    }
+
+    private func markChecking(ids: Set<String>) {
+        for idx in popularApps.indices where ids.contains(popularApps[idx].id) {
+            if popularApps[idx].status == .unchecked {
+                popularApps[idx].status = .checking
+            }
+        }
+        for idx in customApps.indices where ids.contains(customApps[idx].id) {
+            if customApps[idx].status == .unchecked {
+                customApps[idx].status = .checking
+            }
+        }
+    }
+
+    private func applyMetadataUpdates(_ updates: [String: CachedAppMetadata]) {
+        guard !updates.isEmpty else { return }
+        for idx in popularApps.indices {
+            if let meta = updates[popularApps[idx].id] {
+                popularApps[idx].status = meta.status
+                if let icon = meta.iconURL { popularApps[idx].iconURL = icon }
+                if let bundle = meta.bundleID { popularApps[idx].bundleID = bundle }
+                if let artist = meta.artistName { popularApps[idx].artistName = artist }
+                if let ver = meta.storeVersion { popularApps[idx].storeVersion = ver }
+            }
+        }
+        for idx in customApps.indices {
+            if let meta = updates[customApps[idx].id] {
+                customApps[idx].status = meta.status
+                if let icon = meta.iconURL { customApps[idx].iconURL = icon }
+                if let bundle = meta.bundleID { customApps[idx].bundleID = bundle }
+                if let artist = meta.artistName { customApps[idx].artistName = artist }
+                if let ver = meta.storeVersion { customApps[idx].storeVersion = ver }
+            }
+        }
+    }
+
+    func openCuratedApp(_ entry: CuratedAppEntry, externalVersionID: String = "") {
+        appInput = entry.id
+        manualVersionInput = externalVersionID
+        inspectedInputIconURL = entry.iconURL
+        inspectedInputAvailability = entry.status
+        selectedTab = 1
+        if isAuthenticated {
+            let preferDirectDeleted = entry.status == .deletedGlobally || entry.status == .deletedInRUAvailableUS
+            inspectApp(forceDirectDeleted: preferDirectDeleted)
+        } else {
+            extractorStatusText = "Выбрано: \(entry.name) (ID \(entry.id)). Войдите в Apple ID для выгрузки."
+            extractorErrorText = ""
+        }
+    }
+
+    func checkEnteredAppIDStatus() {
+        guard let numericID = AppIDParser.extractNumericID(from: appInput) else { return }
+        inspectedInputAvailability = .checking
+        Task {
+            let meta = await catalogService.lookupSingleStatus(appID: numericID)
+            inspectedInputAvailability = meta.status
+            if let icon = meta.iconURL {
+                inspectedInputIconURL = icon
+            }
+            applyMetadataUpdates([numericID: meta])
+        }
+    }
+
+    // MARK: - SideStore Anisette Management
+    func refreshAnisetteServers() async {
+        let fetched = await anisetteClient.fetchOfficialServerList()
+        if !fetched.isEmpty {
+            anisetteServers = fetched
+            log(.info, category: "Anisette", "Загружен список SideStore серверов: \(fetched.count) шт.")
+        }
+    }
+
+    func activePreferredAnisetteAddress() -> String {
+        let custom = customAnisetteURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        return custom.hasPrefix("https://") ? custom : selectedAnisetteURL
+    }
+
+    func testSideStoreAnisette() {
+        guard !isTestingAnisette else { return }
+        isTestingAnisette = true
+        anisetteStatusText = "Проверка SideStore Anisette…"
+        Task {
+            defer { isTestingAnisette = false }
+            do {
+                let payload = try await anisetteClient.fetchWithFailover(
+                    preferredAddress: activePreferredAnisetteAddress(),
+                    servers: anisetteServers
+                )
+                lastAnisettePayload = payload
+                selectedAnisetteURL = payload.serverAddress
+                anisetteStatusText = "OK: \(payload.serverName) (\(payload.latencyMs) мс)"
+                log(.success, category: "Anisette", "Получены заголовки от \(payload.serverName) за \(payload.latencyMs) мс (RINFO=\(payload.routingInfo))")
+            } catch {
+                anisetteStatusText = "Ошибка: \(error.localizedDescription)"
+                log(.error, category: "Anisette", error.localizedDescription)
+            }
+        }
+    }
+
+    private func fetchAnisetteHeadersIfEnabled() async -> [String: String] {
+        guard useSideStoreAnisette else {
+            log(.info, category: "Anisette", "Режим без Anisette (только FairPlay SAP)")
+            return [:]
+        }
+        do {
+            let payload = try await anisetteClient.fetchWithFailover(
+                preferredAddress: activePreferredAnisetteAddress(),
+                servers: anisetteServers
+            )
+            lastAnisettePayload = payload
+            anisetteStatusText = "OK: \(payload.serverName) (\(payload.latencyMs) мс)"
+            log(.success, category: "Anisette", "SideStore Anisette активен: \(payload.serverName) (\(payload.latencyMs) мс)")
+            return payload.storeHeaders()
+        } catch {
+            anisetteStatusText = "Fallback без Anisette: \(error.localizedDescription)"
+            log(.warning, category: "Anisette", "Серверы Anisette недоступны, продолжение с FairPlay SAP: \(error.localizedDescription)")
+            return [:]
+        }
+    }
+
+    // MARK: - Apple ID Authentication (SideStore Anisette + Native MapleSAP)
+    func restoreSavedAccount() {
+        do {
+            guard let saved = try KeychainStoreAccount().load() else { return }
+            try saved.validate(identity: KeychainMachineIdentity.loadOrCreate())
+            activeAccount = saved
+            appleId = saved.email
+            isAuthenticated = true
+            authStatusText = "Сессия восстановлена: \(saved.email)"
+            log(.success, category: "Auth", "Сохранённая сессия восстановлена из Keychain (\(saved.email))")
+        } catch {
+            log(.warning, category: "Auth", "Не удалось восстановить сохранённую сессию — требуется повторный вход")
+        }
+    }
+
+    func signIn() {
+        let email = appleId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isAuthenticating, !email.isEmpty, !password.isEmpty else { return }
+        let secret = password
+        let code = requires2FA ? twoFactorCode : ""
+        let challengeCookies = requires2FA ? pendingCookies : []
+
+        isAuthenticating = true
+        authErrorText = ""
+        authStatusText = "Подготовка входа…"
+
+        authTask = Task {
+            defer {
+                isAuthenticating = false
+                authTask = nil
+            }
+            var currentPrep: PreparedAppleLoginSession?
+            var keepPrepared = false
+
+            do {
+                _ = try TwoFactorAuthentication.normalize(code)
+                let anisetteHeaders = await fetchAnisetteHeadersIfEnabled()
+
+                let prepared: PreparedAppleLoginSession
+                if let existing = preparedLogin, existing.canReuse(for: email) {
+                    prepared = existing
+                    prepared.loginTransport.updateAnisetteHeaders(anisetteHeaders)
+                    log(.info, category: "SAP", "Переиспользована активная SAP-сессия для 2FA")
+                } else {
+                    if let existing = preparedLogin {
+                        await existing.close()
+                    }
+                    preparedLogin = nil
+                    prepared = try PreparedAppleLoginSession(
+                        email: email,
+                        cookies: challengeCookies,
+                        anisetteHeaders: anisetteHeaders
+                    )
+                    preparedLogin = prepared
+                }
+                currentPrep = prepared
+
+                let signer = try await prepared.prepare { stage in
+                    self.authStatusText = stage.rawValue
+                    self.log(.info, category: "SAP", stage.rawValue)
+                }
+                guard let endpoint = prepared.endpoint else { throw CancellationError() }
+
+                let authentication = AppleAuthentication(
+                    transport: prepared.loginTransport,
+                    signer: signer,
+                    persistence: KeychainStoreAccount(),
+                    diagnostic: { [weak self] event in
+                        await MainActor.run {
+                            self?.log(.info, category: "Auth", event)
+                        }
+                    },
+                    automaticRecovery: true
+                )
+
+                let outcome = try await authentication.login(
+                    email: email,
+                    password: secret,
+                    code: code,
+                    identity: prepared.identity,
+                    endpoint: endpoint,
+                    resolvedEndpoint: { resolved in
+                        await MainActor.run {
+                            prepared.endpoint = resolved
+                        }
+                    }
+                ) { stage in
+                    await MainActor.run {
+                        self.authStatusText = stage.rawValue
+                        self.log(.info, category: "Auth", stage.rawValue)
+                    }
+                }
+
+                switch outcome {
+                case .twoFactorRequired(let cookies):
+                    pendingCookies = cookies
+                    keepPrepared = true
+                    requires2FA = true
+                    twoFactorCode = ""
+                    authStatusText = "Введите 6-значный код 2FA с доверенного устройства"
+                    log(.warning, category: "2FA", "Apple запросил 6-значный код подтверждения")
+
+                case .authenticated(let account):
+                    resetStoreSession()
+                    activeAccount = account
+                    isAuthenticated = true
+                    requires2FA = false
+                    password = ""
+                    twoFactorCode = ""
+                    pendingCookies = []
+                    authStatusText = "Вход выполнен: \(account.email)"
+                    log(.success, category: "Auth", "Успешный вход! Storefront=\(account.storefront), pod=\(account.pod ?? "default")")
+                }
+            } catch is CancellationError {
+                authStatusText = "Вход отменён"
+                log(.warning, category: "Auth", "Вход отменён пользователем")
+            } catch {
+                if let prep = currentPrep {
+                    if requires2FA {
+                        pendingCookies = await prep.loginTransport.cookies()
+                    }
+                    if let authErr = error as? AuthenticationError {
+                        switch authErr {
+                        case .http, .network, .rateLimited, .retryLater, .invalidResponse, .verificationRejected, .invalidCode:
+                            keepPrepared = true
+                        default:
+                            break
+                        }
+                    }
+                }
+                let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                authErrorText = message
+                authStatusText = "Ошибка входа"
+                twoFactorCode = ""
+                log(.error, category: "Auth", message)
+            }
+
+            if let prep = currentPrep, !keepPrepared {
+                if preparedLogin === prep {
+                    preparedLogin = nil
+                }
+                await prep.close()
+            }
+        }
+    }
+
+    func resetTwoFactor() {
+        authTask?.cancel()
+        if let prep = preparedLogin {
+            preparedLogin = nil
+            Task { await prep.close() }
+        }
+        requires2FA = false
+        twoFactorCode = ""
+        pendingCookies = []
+        authErrorText = ""
+        authStatusText = "Готово к новому входу"
+    }
+
+    func signOut() {
+        authTask?.cancel()
+        downloadTask?.cancel()
+        resetTwoFactor()
+        resetStoreSession()
+        try? KeychainKBSync().clear()
+        try? KeychainStoreAccount().clear()
+        activeAccount = nil
+        isAuthenticated = false
+        password = ""
+        resolvedApp = nil
+        authStatusText = "Выход выполнен"
+        log(.info, category: "Auth", "Сессия и kbsync очищены")
+    }
+
+    // MARK: - StoreSession Factory
+    private func resetStoreSession() {
+        storeTransport?.close()
+        storeTransport = nil
+        storeSession = nil
+    }
+
+    private func getStoreSession() async throws -> StoreSession {
+        if let existing = storeSession {
+            return existing
+        }
+        guard let account = activeAccount else {
+            throw AuthenticationError.invalidSession
+        }
+        let anisetteHeaders = await fetchAnisetteHeadersIfEnabled()
+        let transport = AnisetteAuthenticatedTransport(
+            cookies: account.cookies,
+            isolatedConnections: false,
+            anisetteHeaders: anisetteHeaders
+        )
+        let session = try StoreSession(
+            account: account,
+            identity: KeychainMachineIdentity.loadOrCreate(),
+            transport: transport,
+            generator: NativeKBSyncGenerator(),
+            persistence: KeychainKBSync(),
+            progress: { [weak self] stage in
+                await MainActor.run {
+                    self?.extractorStatusText = stage.rawValue
+                    self?.downloadDetailText = stage.rawValue
+                    self?.log(.info, category: "Store", stage.rawValue)
+                }
+            },
+            diagnostic: { [weak self] event in
+                await MainActor.run {
+                    self?.log(.info, category: "StoreDiag", event)
+                }
+            }
+        )
+        self.storeTransport = transport
+        self.storeSession = session
+        return session
+    }
+
+    // MARK: - Direct Deleted App & Version Discovery
+    func inspectApp(forceDirectDeleted: Bool) {
+        guard isAuthenticated else {
+            extractorErrorText = "Сначала войдите в Apple ID на вкладке «Аккаунт»."
+            return
+        }
+        let rawInput = appInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawInput.isEmpty else {
+            extractorErrorText = "Введите числовой App ID (например, 492224193) или ссылку App Store."
+            return
+        }
+        let cleanVersion = manualVersionInput.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        isInspecting = true
+        extractorErrorText = ""
+        extractorStatusText = forceDirectDeleted
+            ? "Прямой запрос удалённого приложения без каталога…"
+            : "Поиск приложения и списка версий…"
+
+        Task {
+            defer { isInspecting = false }
+            do {
+                let session = try await getStoreSession()
+                let numericID = AppIDParser.extractNumericID(from: rawInput)
+
+                var detectedAvailability: AppAvailabilityStatus = inspectedInputAvailability
+                var detectedIconURL: String? = inspectedInputIconURL
+                if let appID = numericID {
+                    let meta = await catalogService.lookupSingleStatus(appID: appID)
+                    detectedAvailability = meta.status
+                    if let lookupIcon = meta.iconURL {
+                        detectedIconURL = lookupIcon
+                    }
+                    inspectedInputAvailability = meta.status
+                    inspectedInputIconURL = detectedIconURL
+                    applyMetadataUpdates([appID: meta])
+                }
+
+                let appObj: StoreApp
+                let downloadObj: StoreDownload
+                let isDeletedDirect: Bool
+
+                if forceDirectDeleted {
+                    guard let appID = numericID else { throw StoreError.invalidApp }
+                    log(.info, category: "Deleted", "Прямой запрос adamId=\(appID), version=\(cleanVersion.isEmpty ? "latest" : cleanVersion)")
+                    let result = try await session.inspectDeleted(appID: appID, externalVersionID: cleanVersion)
+                    appObj = result.app
+                    downloadObj = result.download
+                    isDeletedDirect = true
+                } else {
+                    do {
+                        let app = try await session.lookup(rawInput)
+                        let dl = try await session.descriptor(app: app, externalVersionID: cleanVersion)
+                        appObj = app
+                        downloadObj = dl
+                        isDeletedDirect = false
+                    } catch {
+                        if let appID = numericID,
+                           let storeErr = error as? StoreError,
+                           storeErr == .unavailable || storeErr == .http(404) || storeErr == .invalidResponse {
+                            log(.warning, category: "Deleted", "Нет в публичном каталоге — автопереход в прямой режим для ID \(appID)")
+                            let result = try await session.inspectDeleted(appID: appID, externalVersionID: cleanVersion)
+                            appObj = result.app
+                            downloadObj = result.download
+                            isDeletedDirect = true
+                        } else {
+                            throw error
+                        }
+                    }
+                }
+
+                let plistIcon = StoreMetadataInspector.extractIconURL(from: downloadObj.metadata)
+                let finalIcon = plistIcon ?? detectedIconURL ?? catalogService.cachedIconURL(for: appObj.id)
+                let minOS = StoreMetadataInspector.extractMinOSVersion(from: downloadObj.metadata)
+
+                catalogService.recordResolvedIcon(
+                    appID: appObj.id,
+                    iconURL: finalIcon,
+                    bundleID: appObj.bundleID,
+                    status: detectedAvailability == .unchecked ? (isDeletedDirect ? .deletedGlobally : .availableRU) : detectedAvailability
+                )
+                if let finalIcon = finalIcon {
+                    inspectedInputIconURL = finalIcon
+                    let patch = CachedAppMetadata(
+                        appID: appObj.id,
+                        status: detectedAvailability,
+                        iconURL: finalIcon,
+                        bundleID: appObj.bundleID,
+                        artistName: nil,
+                        storeVersion: nil,
+                        updatedAt: Date()
+                    )
+                    applyMetadataUpdates([appObj.id: patch])
+                }
+
+                let bundle = ResolvedAppBundle(
+                    app: appObj,
+                    latestDownload: downloadObj,
+                    isDeletedDirect: isDeletedDirect,
+                    iconURL: finalIcon,
+                    minOSVersion: minOS,
+                    availability: detectedAvailability
+                )
+
+                resolvedApp = bundle
+                extractorStatusText = "Найдено: \(bundle.app.name) • версий: \(bundle.versions.count)"
+                log(.success, category: "Extractor", "\(bundle.app.name) (\(bundle.app.bundleID)) — доступно \(bundle.versions.count) версий (\(bundle.isDeletedDirect ? "Deleted Direct" : "Catalog"))")
+
+                if !cleanVersion.isEmpty {
+                    startDownload(bundle: bundle, versionID: bundle.latestDownload.externalVersionID)
+                }
+            } catch {
+                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                extractorErrorText = msg
+                extractorStatusText = "Не удалось получить данные"
+                log(.error, category: "Extractor", msg)
+            }
+        }
+    }
+
+    // MARK: - Streaming Download & Native SINF IPA Packaging
+    func startDownload(bundle: ResolvedAppBundle, versionID: String) {
+        guard !isDownloading else { return }
+        isDownloading = true
+        downloadProgress = 0
+        activeDownloadTitle = "\(bundle.app.name) (\(versionID))"
+        downloadDetailText = "Запрос ссылки на скачивание…"
+        extractorErrorText = ""
+
+        downloadTask = Task {
+            defer {
+                isDownloading = false
+                downloadTask = nil
+            }
+            let fm = FileManager.default
+            let scratch = fm.temporaryDirectory.appendingPathComponent("ipavault-\(UUID().uuidString)", isDirectory: true)
+            defer { try? fm.removeItem(at: scratch) }
+
+            do {
+                try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
+                let session = try await getStoreSession()
+                let descriptor: StoreDownload
+                if bundle.isDeletedDirect {
+                    descriptor = try await session.inspectDeleted(
+                        appID: bundle.app.id,
+                        externalVersionID: versionID,
+                        expectedBundleID: bundle.app.bundleID
+                    ).download
+                } else {
+                    descriptor = try await session.descriptor(app: bundle.app, externalVersionID: versionID)
+                }
+
+                try Task.checkCancellation()
+                downloadDetailText = "Загрузка IPA с CDN Apple…"
+                let sourceURL = scratch.appendingPathComponent("source.ipa")
+                var receivedURL: URL?
+
+                for attempt in 0..<3 {
+                    do {
+                        let downloader = CDNDownload(destination: sourceURL) { progress, written, expected in
+                            Task { @MainActor in
+                                self.downloadProgress = progress * 0.85
+                                let writtenMB = Double(written) / 1_048_576.0
+                                if expected > 0 {
+                                    let totalMB = Double(expected) / 1_048_576.0
+                                    self.downloadDetailText = String(format: "Скачивание: %.1f / %.1f МБ", writtenMB, totalMB)
+                                } else {
+                                    self.downloadDetailText = String(format: "Скачивание: %.1f МБ", writtenMB)
+                                }
+                            }
+                        }
+                        receivedURL = try await downloader.run(descriptor.url)
+                        break
+                    } catch {
+                        try Task.checkCancellation()
+                        guard attempt < 2 else { throw error }
+                        try? fm.removeItem(at: sourceURL)
+                        downloadDetailText = "Повтор подключения к CDN (\(attempt + 2)/3)…"
+                        try await Task.sleep(nanoseconds: UInt64((attempt + 1) * 2) * 1_000_000_000)
+                    }
+                }
+
+                guard let downloadedSource = receivedURL else { throw StoreError.packageInvalid }
+
+                downloadProgress = 0.88
+                downloadDetailText = "Проверка MD5, инжект SINF и iTunesMetadata…"
+                let stagedURL = scratch.appendingPathComponent("prepared.ipa")
+                let appCopy = bundle.app
+                let info = try await Task.detached(priority: .userInitiated) {
+                    try NativePackage.prepare(source: downloadedSource, destination: stagedURL, app: appCopy, descriptor: descriptor)
+                }.value
+
+                try Task.checkCancellation()
+                let safeName = bundle.app.name
+                    .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                    .filter { !$0.isEmpty }
+                    .prefix(3)
+                    .joined(separator: "_")
+                let prefix = safeName.isEmpty ? "App" : safeName
+                let filename = "\(prefix)-\(bundle.app.id)-\(descriptor.externalVersionID).ipa"
+                let destination = DownloadRecord.downloadsDirectory.appendingPathComponent(filename)
+                if fm.fileExists(atPath: destination.path) {
+                    try fm.removeItem(at: destination)
+                }
+
+                let resolvedIcon = StoreMetadataInspector.extractIconURL(from: descriptor.metadata) ?? bundle.iconURL
+                let minOS = StoreMetadataInspector.extractMinOSVersion(from: descriptor.metadata) ?? bundle.minOSVersion
+
+                let record = DownloadRecord(
+                    filename: filename,
+                    appID: bundle.app.id,
+                    appName: bundle.app.name,
+                    bundleID: info.bundleID,
+                    version: info.version,
+                    build: info.build,
+                    externalVersionID: descriptor.externalVersionID,
+                    date: Date(),
+                    isDeletedDirect: bundle.isDeletedDirect,
+                    iconURL: resolvedIcon,
+                    minOSVersion: minOS
+                )
+                let sidecarData = try JSONEncoder().encode(record)
+                try sidecarData.write(to: record.sidecarURL, options: .atomic)
+                try fm.moveItem(at: stagedURL, to: destination)
+
+                downloadProgress = 1.0
+                downloadDetailText = "Готово! Сохранено в Documents/Downloads"
+                lastCompletedRecord = record
+                downloads = DownloadRecord.loadAll()
+                log(.success, category: "IPA", "Сохранён \(filename) (v\(info.version), \(record.formattedSize))")
+            } catch is CancellationError {
+                downloadDetailText = "Загрузка отменена"
+                log(.warning, category: "IPA", "Загрузка отменена")
+            } catch {
+                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                extractorErrorText = msg
+                downloadDetailText = "Ошибка загрузки"
+                log(.error, category: "IPA", msg)
+            }
+        }
+    }
+
+    func cancelDownload() {
+        downloadTask?.cancel()
+    }
+
+    func deleteRecord(_ record: DownloadRecord) {
+        try? record.deleteFiles()
+        if lastCompletedRecord?.id == record.id {
+            lastCompletedRecord = nil
+        }
+        downloads = DownloadRecord.loadAll()
+    }
+
+    // MARK: - Public App Store Search
+    func searchCatalog() {
+        searchTask?.cancel()
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else {
+            searchResults = []
+            isSearching = false
+            return
+        }
+        let country = searchCountry
+        isSearching = true
+        searchTask = Task {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled else { return }
+            guard let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                  let url = URL(string: "https://itunes.apple.com/search?term=\(encoded)&country=\(country)&entity=software&limit=30") else {
+                isSearching = false
+                return
+            }
+            do {
+                let (data, _) = try await URLSession.shared.data(from: url)
+                guard !Task.isCancelled else { return }
+                let decoded = try JSONDecoder().decode(ITunesSearchResponse.self, from: data)
+                searchResults = decoded.results
+            } catch {
+                log(.error, category: "Search", error.localizedDescription)
+            }
+            isSearching = false
+        }
+    }
+
+    func selectFromSearch(_ item: ITunesSearchItem) {
+        appInput = String(item.trackId)
+        manualVersionInput = ""
+        inspectedInputIconURL = item.bestIconURL
+        inspectedInputAvailability = searchCountry == "ru" ? .availableRU : .deletedInRUAvailableUS
+        selectedTab = 1
+        inspectApp(forceDirectDeleted: false)
+    }
+}

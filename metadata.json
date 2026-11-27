@@ -1,0 +1,6 @@
+{
+  "name": "IPAVault — iOS SwiftUI Project Builder",
+  "description": "Готовый SwiftUI-проект IPAVault для сборки неподписанного IPA через GitHub Actions: логин Apple ID с 2FA, поиск и выгрузка удалённых приложений по App ID и инжект SINF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
