@@ -115,16 +115,47 @@ struct CachedAppMetadata: Codable {
     var updatedAt: Date
 }
 
+struct AppVersionEntry: Identifiable, Hashable {
+    var id: String { externalVersionID }
+    let externalVersionID: String
+    let bundleVersion: String?
+    let sizeBytes: Int64?
+    let createdAt: String?
+
+    var formattedSize: String? {
+        guard let size = sizeBytes, size > 0 else { return nil }
+        return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+    }
+
+    var formattedDate: String? {
+        guard let raw = createdAt, !raw.isEmpty else { return nil }
+        return String(raw.prefix(10))
+    }
+}
+
 struct ResolvedAppBundle: Identifiable {
-    var id: String { app.id }
-    let app: StoreApp
-    let latestDownload: StoreDownload
+    var id: String { appID }
+    let appID: String
+    let bundleID: String
+    let appName: String
+    let storeApp: StoreApp?
+    let latestDownload: StoreDownload?
     let isDeletedDirect: Bool
+    let isOwnedOnAccount: Bool
     let iconURL: String?
     let minOSVersion: String?
+    let storeVersion: String?
+    let formattedPrice: String?
     let availability: AppAvailabilityStatus
+    let versionEntries: [AppVersionEntry]
 
-    var versions: [String] { latestDownload.availableVersionIDs }
+    var versions: [String] {
+        versionEntries.map(\.externalVersionID)
+    }
+
+    var latestExternalVersionID: String? {
+        latestDownload?.externalVersionID ?? versionEntries.first?.externalVersionID
+    }
 }
 
 struct DownloadRecord: Codable, Identifiable, Hashable {
@@ -235,6 +266,7 @@ struct ITunesSearchItem: Decodable, Identifiable {
     let artistName: String?
     let version: String?
     let price: Double?
+    let formattedPrice: String?
     let artworkUrl100: String?
     let artworkUrl512: String?
     let minimumOsVersion: String?

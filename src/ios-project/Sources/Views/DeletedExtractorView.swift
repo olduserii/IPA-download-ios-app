@@ -2,12 +2,16 @@ import SwiftUI
 
 struct DeletedExtractorView: View {
     @EnvironmentObject var controller: VaultController
+    @Environment(\.openURL) private var openURL
 
-    private var filteredVersions: [String] {
+    private var filteredVersions: [AppVersionEntry] {
         guard let bundle = controller.resolvedApp else { return [] }
-        let q = controller.extractorVersionFilter.trimmingCharacters(in: .whitespacesAndNewlines)
-        if q.isEmpty { return bundle.versions }
-        return bundle.versions.filter { $0.contains(q) }
+        let q = controller.extractorVersionFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return bundle.versionEntries }
+        return bundle.versionEntries.filter { entry in
+            entry.externalVersionID.contains(q)
+                || (entry.bundleVersion?.lowercased().contains(q) ?? false)
+        }
     }
 
     var body: some View {
@@ -251,32 +255,84 @@ struct DeletedExtractorView: View {
             HStack(spacing: 12) {
                 AppIconView(
                     urlString: bundle.iconURL,
-                    appName: bundle.app.name,
-                    appID: bundle.app.id,
+                    appName: bundle.appName,
+                    appID: bundle.appID,
                     status: bundle.availability == .unchecked ? (bundle.isDeletedDirect ? .deletedGlobally : .availableRU) : bundle.availability,
                     size: 58
                 )
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(bundle.app.name)
+                    Text(bundle.appName)
                         .font(.headline.weight(.bold))
                         .lineLimit(2)
-                    Text(bundle.app.bundleID)
+                    Text(bundle.bundleID)
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                    HStack(spacing: 6) {
-                        LiquidGlassBadge(
-                            text: bundle.isDeletedDirect ? "Deleted Direct" : "Каталог",
-                            icon: bundle.isDeletedDirect ? "archivebox.fill" : "checkmark.seal.fill",
-                            tint: bundle.isDeletedDirect ? .red : .green
-                        )
-                        if let minOS = bundle.minOSVersion, !minOS.isEmpty {
-                            LiquidGlassBadge(text: "iOS \(minOS)+", icon: "iphone", tint: .purple)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            if bundle.isOwnedOnAccount {
+                                LiquidGlassBadge(
+                                    text: "На аккаунте",
+                                    icon: "checkmark.seal.fill",
+                                    tint: .green
+                                )
+                            } else {
+                                LiquidGlassBadge(
+                                    text: "Не куплено",
+                                    icon: "lock.fill",
+                                    tint: .orange
+                                )
+                            }
+
+                            LiquidGlassBadge(
+                                text: bundle.isDeletedDirect ? "Deleted Direct" : "App Store",
+                                icon: bundle.isDeletedDirect ? "archivebox.fill" : "bag.fill",
+                                tint: bundle.isDeletedDirect ? .red : .blue
+                            )
+
+                            if let minOS = bundle.minOSVersion, !minOS.isEmpty {
+                                LiquidGlassBadge(text: "iOS \(minOS)+", icon: "iphone", tint: .purple)
+                            }
+                            if let price = bundle.formattedPrice, !price.isEmpty {
+                                LiquidGlassBadge(text: price, tint: .secondary)
+                            }
                         }
                     }
                 }
                 Spacer(minLength: 0)
+            }
+
+            if !bundle.isOwnedOnAccount {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(bundle.availability == .deletedGlobally
+                         ? "Приложение удалено из App Store и не куплено на текущем Apple ID — скачать можно только с аккаунта, на котором оно ранее было загружено."
+                         : "Приложение доступно в App Store, но ещё не добавлено на ваш Apple ID. Откройте его в App Store, нажмите «Загрузить» и вернитесь сюда — после этого скачается любая версия ниже.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    if bundle.availability != .deletedGlobally,
+                       let appStoreURL = URL(string: "https://apps.apple.com/app/id\(bundle.appID)") {
+                        LiquidGlassGroup(spacing: 8) {
+                            HStack(spacing: 8) {
+                                Button {
+                                    openURL(appStoreURL)
+                                } label: {
+                                    Label("Открыть в App Store", systemImage: "arrow.up.right.square.fill")
+                                }
+                                .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: .blue))
+
+                                Button {
+                                    controller.inspectApp(forceDirectDeleted: false)
+                                } label: {
+                                    Label("Обновить", systemImage: "arrow.clockwise")
+                                }
+                                .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .primary))
+                                .disabled(controller.isInspecting)
+                            }
+                        }
+                    }
+                }
             }
 
             Divider().opacity(0.35)
@@ -286,15 +342,25 @@ struct DeletedExtractorView: View {
                     Text("App ID")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    Text(bundle.app.id)
+                    Text(bundle.appID)
                         .font(.subheadline.monospaced().weight(.semibold))
                 }
                 Spacer()
+                if let storeVer = bundle.storeVersion, !storeVer.isEmpty {
+                    VStack(alignment: .center, spacing: 2) {
+                        Text("Актуальная")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text("v\(storeVer)")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    Spacer()
+                }
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("Исторических версий")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    Text("\(bundle.versions.count)")
+                    Text("\(bundle.versionEntries.count)")
                         .font(.subheadline.monospacedDigit().weight(.bold))
                         .foregroundStyle(.blue)
                 }
@@ -314,46 +380,75 @@ struct DeletedExtractorView: View {
                     .foregroundStyle(.secondary)
             }
 
-            if bundle.versions.count > 6 {
+            if bundle.versionEntries.count > 6 {
                 LiquidGlassInputRow(icon: "line.3.horizontal.decrease.circle") {
-                    TextField("Фильтр по номеру версии…", text: $controller.extractorVersionFilter)
-                        .keyboardType(.numberPad)
+                    TextField("Фильтр по версии (напр. 13.2) или extID…", text: $controller.extractorVersionFilter)
+                        .keyboardType(.numbersAndPunctuation)
+                        .autocorrectionDisabled()
                 }
             }
 
-            LazyVStack(spacing: 8) {
-                ForEach(filteredVersions, id: \.self) { versionID in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(versionID)
-                                .font(.system(.subheadline, design: .monospaced).weight(.semibold))
-                            if versionID == bundle.latestDownload.externalVersionID {
-                                Text("Последняя доступная сборка")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.blue)
+            if filteredVersions.isEmpty {
+                Text(bundle.versionEntries.isEmpty
+                     ? "Список исторических версий пока недоступен для этого ID."
+                     : "По фильтру версий не найдено.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else {
+                LazyVStack(spacing: 8) {
+                    ForEach(filteredVersions) { entry in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    if let bVer = entry.bundleVersion, !bVer.isEmpty {
+                                        Text("v\(bVer)")
+                                            .font(.subheadline.weight(.semibold))
+                                    }
+                                    Text(entry.externalVersionID)
+                                        .font(.system(.caption, design: .monospaced).weight(entry.bundleVersion == nil ? .semibold : .regular))
+                                        .foregroundStyle(entry.bundleVersion == nil ? .primary : .secondary)
+                                }
+
+                                HStack(spacing: 6) {
+                                    if entry.externalVersionID == bundle.latestExternalVersionID {
+                                        Text("Последняя")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.blue)
+                                    }
+                                    if let date = entry.formattedDate {
+                                        Text(date)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    if let size = entry.formattedSize {
+                                        Text("• \(size)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
                             }
+                            Spacer()
+                            Button {
+                                controller.startDownload(bundle: bundle, versionID: entry.externalVersionID)
+                            } label: {
+                                Label("Скачать", systemImage: "arrow.down.circle.fill")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(Capsule().fill(Color.blue))
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(controller.isDownloading)
                         }
-                        Spacer()
-                        Button {
-                            controller.startDownload(bundle: bundle, versionID: versionID)
-                        } label: {
-                            Label("Скачать", systemImage: "arrow.down.circle.fill")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(Capsule().fill(Color.blue.gradient))
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.45), lineWidth: 0.8))
-                                .foregroundStyle(.white)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(controller.isDownloading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color.primary.opacity(0.06))
+                        )
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color.primary.opacity(0.06))
-                    )
                 }
             }
         }

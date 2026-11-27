@@ -576,13 +576,8 @@ final class VaultController: ObservableObject {
         inspectedInputIconURL = entry.iconURL
         inspectedInputAvailability = entry.status
         selectedTab = 1
-        if isAuthenticated {
-            let preferDirectDeleted = entry.status == .deletedGlobally || entry.status == .deletedInRUAvailableUS
-            inspectApp(forceDirectDeleted: preferDirectDeleted)
-        } else {
-            extractorStatusText = "Выбрано: \(entry.name) (ID \(entry.id)). Войдите в Apple ID для выгрузки."
-            extractorErrorText = ""
-        }
+        let preferDirectDeleted = entry.status == .deletedGlobally || entry.status == .deletedInRUAvailableUS
+        inspectApp(forceDirectDeleted: preferDirectDeleted)
     }
 
     func checkEnteredAppIDStatus() {
@@ -879,15 +874,11 @@ final class VaultController: ObservableObject {
         return session
     }
 
-    // MARK: - Direct Deleted App & Version Discovery
+    // MARK: - Direct Deleted App & Version Discovery (Works even for unowned App Store apps!)
     func inspectApp(forceDirectDeleted: Bool) {
-        guard isAuthenticated else {
-            extractorErrorText = "Сначала войдите в Apple ID на вкладке «Аккаунт»."
-            return
-        }
         let rawInput = appInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawInput.isEmpty else {
-            extractorErrorText = "Введите числовой App ID (например, 492224193) или ссылку App Store."
+            extractorErrorText = "Введите числовой App ID (например, 6756064549) или ссылку App Store."
             return
         }
         let cleanVersion = manualVersionInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -895,7 +886,7 @@ final class VaultController: ObservableObject {
         isInspecting = true
         extractorErrorText = ""
         extractorStatusText = forceDirectDeleted
-            ? "Прямой запрос удалённого приложения без каталога…"
+            ? "Прямой запрос приложения и списка версий…"
             : "Поиск приложения и списка версий…"
 
         Task {
@@ -904,22 +895,43 @@ final class VaultController: ObservableObject {
                 runningCheck.cancel()
                 await runningCheck.value
             }
+
+            let numericID = AppIDParser.extractNumericID(from: rawInput)
+            var storeItem: ITunesSearchItem? = nil
+            var detectedAvailability: AppAvailabilityStatus = inspectedInputAvailability
+            var detectedIconURL: String? = inspectedInputIconURL
+
+            if let appID = numericID {
+                let lookupResult = await catalogService.lookupStoreItem(appID: appID)
+                storeItem = lookupResult.item
+                detectedAvailability = lookupResult.meta.status
+                if let lookupIcon = lookupResult.meta.iconURL {
+                    detectedIconURL = lookupIcon
+                }
+                inspectedInputAvailability = lookupResult.meta.status
+                inspectedInputIconURL = detectedIconURL
+                applyMetadataUpdates([appID: lookupResult.meta])
+            }
+
+            // If not logged into Apple ID yet, still allow inspecting App Store apps & public version history
+            if !isAuthenticated {
+                if let appID = numericID {
+                    await buildUnownedPreview(
+                        appID: appID,
+                        storeItem: storeItem,
+                        availability: detectedAvailability,
+                        fallbackIcon: detectedIconURL,
+                        reason: "Войдите в Apple ID для скачивания IPA"
+                    )
+                } else {
+                    extractorErrorText = "Сначала войдите в Apple ID на вкладке «Вход»."
+                    extractorStatusText = ""
+                }
+                return
+            }
+
             do {
                 let session = try await getStoreSession()
-                let numericID = AppIDParser.extractNumericID(from: rawInput)
-
-                var detectedAvailability: AppAvailabilityStatus = inspectedInputAvailability
-                var detectedIconURL: String? = inspectedInputIconURL
-                if let appID = numericID {
-                    let meta = await catalogService.lookupSingleStatus(appID: appID)
-                    detectedAvailability = meta.status
-                    if let lookupIcon = meta.iconURL {
-                        detectedIconURL = lookupIcon
-                    }
-                    inspectedInputAvailability = meta.status
-                    inspectedInputIconURL = detectedIconURL
-                    applyMetadataUpdates([appID: meta])
-                }
 
                 let appObj: StoreApp
                 let downloadObj: StoreDownload
@@ -956,7 +968,7 @@ final class VaultController: ObservableObject {
 
                 let plistIcon = StoreMetadataInspector.extractIconURL(from: downloadObj.metadata)
                 let finalIcon = plistIcon ?? detectedIconURL ?? catalogService.cachedIconURL(for: appObj.id)
-                let minOS = StoreMetadataInspector.extractMinOSVersion(from: downloadObj.metadata)
+                let minOS = StoreMetadataInspector.extractMinOSVersion(from: downloadObj.metadata) ?? storeItem?.minimumOsVersion
 
                 catalogService.recordResolvedIcon(
                     appID: appObj.id,
@@ -971,41 +983,81 @@ final class VaultController: ObservableObject {
                         status: detectedAvailability,
                         iconURL: finalIcon,
                         bundleID: appObj.bundleID,
-                        artistName: nil,
-                        storeVersion: nil,
+                        artistName: storeItem?.artistName,
+                        storeVersion: storeItem?.version,
                         updatedAt: Date()
                     )
                     applyMetadataUpdates([appObj.id: patch])
                 }
 
+                // Enrich Apple's availableVersionIDs with human-readable version strings from public history
+                let publicHistory = await catalogService.fetchPublicVersionHistory(appID: appObj.id)
+                let historyByID = Dictionary(publicHistory.map { ($0.externalVersionID, $0) }, uniquingKeysWith: { first, _ in first })
+                let mergedEntries: [AppVersionEntry] = downloadObj.availableVersionIDs.map { verID in
+                    if let rich = historyByID[verID] {
+                        return rich
+                    }
+                    return AppVersionEntry(
+                        externalVersionID: verID,
+                        bundleVersion: verID == downloadObj.externalVersionID ? storeItem?.version : nil,
+                        sizeBytes: nil,
+                        createdAt: nil
+                    )
+                }
+
                 let bundle = ResolvedAppBundle(
-                    app: appObj,
+                    appID: appObj.id,
+                    bundleID: appObj.bundleID,
+                    appName: appObj.name,
+                    storeApp: appObj,
                     latestDownload: downloadObj,
                     isDeletedDirect: isDeletedDirect,
+                    isOwnedOnAccount: true,
                     iconURL: finalIcon,
                     minOSVersion: minOS,
-                    availability: detectedAvailability
+                    storeVersion: storeItem?.version,
+                    formattedPrice: storeItem?.formattedPrice,
+                    availability: detectedAvailability,
+                    versionEntries: mergedEntries
                 )
 
                 resolvedApp = bundle
                 if let dsid = activeAccount?.dsid, !dsid.isEmpty {
-                    catalogService.recordAccountOwnership(appID: bundle.app.id, status: .owned, dsid: dsid)
-                    applyAccountStatusUpdates([bundle.app.id: .owned])
+                    catalogService.recordAccountOwnership(appID: bundle.appID, status: .owned, dsid: dsid)
+                    applyAccountStatusUpdates([bundle.appID: .owned])
                 }
-                extractorStatusText = "Найдено: \(bundle.app.name) • версий: \(bundle.versions.count)"
-                log(.success, category: "Extractor", "\(bundle.app.name) (\(bundle.app.bundleID)) — доступно \(bundle.versions.count) версий (\(bundle.isDeletedDirect ? "Deleted Direct" : "Catalog"))")
+                extractorStatusText = "Найдено: \(bundle.appName) • версий: \(bundle.versions.count)"
+                log(.success, category: "Extractor", "\(bundle.appName) (\(bundle.bundleID)) — доступно \(bundle.versions.count) версий (\(bundle.isDeletedDirect ? "Deleted Direct" : "Catalog"))")
 
                 if !cleanVersion.isEmpty {
-                    startDownload(bundle: bundle, versionID: bundle.latestDownload.externalVersionID)
+                    startDownload(bundle: bundle, versionID: downloadObj.externalVersionID)
                 }
             } catch {
-                if let storeErr = error as? StoreError,
-                   storeErr == .licenseRequired,
-                   let appID = AppIDParser.extractNumericID(from: rawInput),
+                let isLicenseMissing = (error as? StoreError) == .licenseRequired
+                if isLicenseMissing,
+                   let appID = numericID,
                    let dsid = activeAccount?.dsid, !dsid.isEmpty {
                     catalogService.recordAccountOwnership(appID: appID, status: .notOwned, dsid: dsid)
                     applyAccountStatusUpdates([appID: .notOwned])
                 }
+
+                // Fallback to App Store preview + public version history instead of blocking with an error!
+                if let appID = numericID {
+                    let showedPreview = await buildUnownedPreview(
+                        appID: appID,
+                        storeItem: storeItem,
+                        availability: detectedAvailability,
+                        fallbackIcon: detectedIconURL,
+                        reason: isLicenseMissing
+                            ? "Нет на текущем Apple ID — просмотр версий из App Store"
+                            : "Просмотр каталога и истории версий"
+                    )
+                    if showedPreview {
+                        log(.warning, category: "Extractor", "ID \(appID) не куплен на аккаунте — открыт предпросмотр и история версий")
+                        return
+                    }
+                }
+
                 let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 extractorErrorText = msg
                 extractorStatusText = "Не удалось получить данные"
@@ -1014,12 +1066,68 @@ final class VaultController: ObservableObject {
         }
     }
 
+    @discardableResult
+    private func buildUnownedPreview(
+        appID: String,
+        storeItem: ITunesSearchItem?,
+        availability: AppAvailabilityStatus,
+        fallbackIcon: String?,
+        reason: String
+    ) async -> Bool {
+        let publicVersions = await catalogService.fetchPublicVersionHistory(appID: appID)
+        let knownEntry = (popularApps + customApps).first(where: { $0.id == appID })
+
+        // Include any iOS-mapped External Version IDs from custom .txt if public history is empty
+        var versionEntries = publicVersions
+        if versionEntries.isEmpty, let mapped = knownEntry?.iosVersionMap, !mapped.isEmpty {
+            let uniqueMapped = Array(Set(mapped.values)).sorted { (UInt64($0) ?? 0) > (UInt64($1) ?? 0) }
+            versionEntries = uniqueMapped.map {
+                AppVersionEntry(externalVersionID: $0, bundleVersion: nil, sizeBytes: nil, createdAt: nil)
+            }
+        }
+
+        // Show preview if the app exists in App Store OR has public version history
+        guard storeItem != nil || !versionEntries.isEmpty else {
+            return false
+        }
+
+        let resolvedName = storeItem?.trackName ?? knownEntry?.name ?? "App \(appID)"
+        let resolvedBundleID = storeItem?.bundleId ?? knownEntry?.bundleID ?? "id\(appID)"
+        let resolvedIcon = storeItem?.bestIconURL ?? fallbackIcon ?? knownEntry?.iconURL ?? catalogService.cachedIconURL(for: appID)
+
+        let bundle = ResolvedAppBundle(
+            appID: appID,
+            bundleID: resolvedBundleID,
+            appName: resolvedName,
+            storeApp: nil,
+            latestDownload: nil,
+            isDeletedDirect: availability.isDeleted,
+            isOwnedOnAccount: false,
+            iconURL: resolvedIcon,
+            minOSVersion: storeItem?.minimumOsVersion,
+            storeVersion: storeItem?.version ?? versionEntries.first?.bundleVersion,
+            formattedPrice: storeItem?.formattedPrice,
+            availability: availability,
+            versionEntries: versionEntries
+        )
+
+        resolvedApp = bundle
+        extractorErrorText = ""
+        extractorStatusText = "\(reason) • версий: \(versionEntries.count)"
+        return true
+    }
+
     // MARK: - Streaming Download & Native SINF IPA Packaging
     func startDownload(bundle: ResolvedAppBundle, versionID: String) {
         guard !isDownloading else { return }
+        guard isAuthenticated else {
+            extractorErrorText = "Войдите в Apple ID на вкладке «Вход», чтобы скачать IPA."
+            selectedTab = 4
+            return
+        }
         isDownloading = true
         downloadProgress = 0
-        activeDownloadTitle = "\(bundle.app.name) (\(versionID))"
+        activeDownloadTitle = "\(bundle.appName) (\(versionID))"
         downloadDetailText = "Запрос ссылки на скачивание…"
         extractorErrorText = ""
 
@@ -1039,15 +1147,47 @@ final class VaultController: ObservableObject {
                 }
                 try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
                 let session = try await getStoreSession()
+                let resolvedStoreApp: StoreApp
                 let descriptor: StoreDownload
+                let expectedBundle: String? = bundle.bundleID.hasPrefix("id") ? nil : bundle.bundleID
+
                 if bundle.isDeletedDirect {
-                    descriptor = try await session.inspectDeleted(
-                        appID: bundle.app.id,
+                    let result = try await session.inspectDeleted(
+                        appID: bundle.appID,
                         externalVersionID: versionID,
-                        expectedBundleID: bundle.app.bundleID
-                    ).download
+                        expectedBundleID: expectedBundle
+                    )
+                    resolvedStoreApp = result.app
+                    descriptor = result.download
                 } else {
-                    descriptor = try await session.descriptor(app: bundle.app, externalVersionID: versionID)
+                    do {
+                        let appObj: StoreApp
+                        if let existing = bundle.storeApp {
+                            appObj = existing
+                        } else {
+                            appObj = try await session.lookup(bundle.appID)
+                        }
+                        resolvedStoreApp = appObj
+                        descriptor = try await session.descriptor(app: appObj, externalVersionID: versionID)
+                    } catch {
+                        if let storeErr = error as? StoreError, storeErr == .unavailable || storeErr == .http(404) {
+                            let result = try await session.inspectDeleted(
+                                appID: bundle.appID,
+                                externalVersionID: versionID,
+                                expectedBundleID: expectedBundle
+                            )
+                            resolvedStoreApp = result.app
+                            descriptor = result.download
+                        } else {
+                            throw error
+                        }
+                    }
+                }
+
+                // Mark as owned now that Apple granted a download descriptor!
+                if let dsid = activeAccount?.dsid, !dsid.isEmpty {
+                    catalogService.recordAccountOwnership(appID: bundle.appID, status: .owned, dsid: dsid)
+                    applyAccountStatusUpdates([bundle.appID: .owned])
                 }
 
                 try Task.checkCancellation()
@@ -1085,19 +1225,19 @@ final class VaultController: ObservableObject {
                 downloadProgress = 0.88
                 downloadDetailText = "Проверка MD5, инжект SINF и iTunesMetadata…"
                 let stagedURL = scratch.appendingPathComponent("prepared.ipa")
-                let appCopy = bundle.app
+                let appCopy = resolvedStoreApp
                 let info = try await Task.detached(priority: .userInitiated) {
                     try NativePackage.prepare(source: downloadedSource, destination: stagedURL, app: appCopy, descriptor: descriptor)
                 }.value
 
                 try Task.checkCancellation()
-                let safeName = bundle.app.name
+                let safeName = bundle.appName
                     .components(separatedBy: CharacterSet.alphanumerics.inverted)
                     .filter { !$0.isEmpty }
                     .prefix(3)
                     .joined(separator: "_")
                 let prefix = safeName.isEmpty ? "App" : safeName
-                let filename = "\(prefix)-\(bundle.app.id)-\(descriptor.externalVersionID).ipa"
+                let filename = "\(prefix)-\(bundle.appID)-\(descriptor.externalVersionID).ipa"
                 let destination = DownloadRecord.downloadsDirectory.appendingPathComponent(filename)
                 if fm.fileExists(atPath: destination.path) {
                     try fm.removeItem(at: destination)
@@ -1108,8 +1248,8 @@ final class VaultController: ObservableObject {
 
                 let record = DownloadRecord(
                     filename: filename,
-                    appID: bundle.app.id,
-                    appName: bundle.app.name,
+                    appID: bundle.appID,
+                    appName: bundle.appName,
                     bundleID: info.bundleID,
                     version: info.version,
                     build: info.build,
@@ -1132,9 +1272,12 @@ final class VaultController: ObservableObject {
                 downloadDetailText = "Загрузка отменена"
                 log(.warning, category: "IPA", "Загрузка отменена")
             } catch {
-                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                let isLicense = (error as? StoreError) == .licenseRequired
+                let msg = isLicense
+                    ? "Приложение ещё не добавлено на ваш Apple ID. Нажмите «Открыть в App Store», получите его (бесплатно) и повторите скачивание."
+                    : ((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
                 extractorErrorText = msg
-                downloadDetailText = "Ошибка загрузки"
+                downloadDetailText = isLicense ? "Требуется добавить в App Store" : "Ошибка загрузки"
                 log(.error, category: "IPA", msg)
             }
         }

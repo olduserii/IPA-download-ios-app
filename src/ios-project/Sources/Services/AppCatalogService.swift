@@ -11,6 +11,7 @@ final class AppCatalogService {
         ("6749261529", "СберБанк Онлайн (Финансы Онлайн)"),
         ("6785551921", "Т-Банк (8PRO)"),
         ("6778332772", "Т-Банк (Air Pilot Log)"),
+        ("6756064549", "Т-Банк (Craftersy / Craft T)"),
         ("6774584229", "Альфа-Банк (Апгрейд)"),
         ("6764576497", "Альфа-Банк (Холдер)"),
         ("6755773033", "ВТБ (Алтай)"),
@@ -19,7 +20,6 @@ final class AppCatalogService {
         ("6803087901", "Совкомбанк (SCB Notes)"),
         ("6786287240", "Авито (Anero)"),
         ("1467701468", "Авито (Аукцион Au.ru)"),
-        ("6760170997", "Au.ru (Барахолка 24)"),
         ("6739530834", "Макс (Max)"),
         ("481627348", "2ГИС"),
         ("564177498", "ВКонтакте (VK)"),
@@ -342,6 +342,131 @@ final class AppCatalogService {
         cache[appID] = meta
         saveMetadataCache(cache)
         return meta
+    }
+
+    /// Returns full iTunes lookup item (RU -> US) + availability status so unowned apps can still be inspected.
+    func lookupStoreItem(appID: String) async -> (item: ITunesSearchItem?, meta: CachedAppMetadata) {
+        let existing = loadMetadataCache()[appID]
+        let ru = await lookupBatch(ids: [appID], country: "ru")
+        if let item = ru[appID] {
+            let meta = CachedAppMetadata(
+                appID: appID,
+                status: .availableRU,
+                iconURL: item.bestIconURL ?? existing?.iconURL,
+                bundleID: item.bundleId ?? existing?.bundleID,
+                artistName: item.artistName ?? existing?.artistName,
+                storeVersion: item.version ?? existing?.storeVersion,
+                updatedAt: Date()
+            )
+            var cache = loadMetadataCache()
+            cache[appID] = meta
+            saveMetadataCache(cache)
+            return (item, meta)
+        }
+
+        let us = await lookupBatch(ids: [appID], country: "us")
+        if let item = us[appID] {
+            let meta = CachedAppMetadata(
+                appID: appID,
+                status: .deletedInRUAvailableUS,
+                iconURL: item.bestIconURL ?? existing?.iconURL,
+                bundleID: item.bundleId ?? existing?.bundleID,
+                artistName: item.artistName ?? existing?.artistName,
+                storeVersion: item.version ?? existing?.storeVersion,
+                updatedAt: Date()
+            )
+            var cache = loadMetadataCache()
+            cache[appID] = meta
+            saveMetadataCache(cache)
+            return (item, meta)
+        }
+
+        let meta = CachedAppMetadata(
+            appID: appID,
+            status: .deletedGlobally,
+            iconURL: existing?.iconURL,
+            bundleID: existing?.bundleID,
+            artistName: existing?.artistName,
+            storeVersion: existing?.storeVersion,
+            updatedAt: Date()
+        )
+        var cache = loadMetadataCache()
+        cache[appID] = meta
+        saveMetadataCache(cache)
+        return (nil, meta)
+    }
+
+    /// Fetches public historical External Version IDs (works even when the app is NOT purchased on the Apple ID).
+    func fetchPublicVersionHistory(appID: String) async -> [AppVersionEntry] {
+        let endpoints = [
+            "https://apis.bilin.eu.org/history/\(appID)",
+            "https://api.timbrd.com/apple/app-version/index.php?id=\(appID)"
+        ]
+
+        for endpoint in endpoints {
+            guard let url = URL(string: endpoint) else { continue }
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 8
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            do {
+                let (data, response) = try await session.data(for: req)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                    continue
+                }
+                let parsed = Self.parsePublicHistoryJSON(data)
+                if !parsed.isEmpty {
+                    return parsed
+                }
+            } catch {
+                continue
+            }
+        }
+        return []
+    }
+
+    private static func parsePublicHistoryJSON(_ data: Data) -> [AppVersionEntry] {
+        guard let raw = try? JSONSerialization.jsonObject(with: data, options: []) else {
+            return []
+        }
+
+        let rows: [[String: Any]]
+        if let dict = raw as? [String: Any], let dataArr = dict["data"] as? [[String: Any]] {
+            rows = dataArr
+        } else if let directArr = raw as? [[String: Any]] {
+            rows = directArr
+        } else {
+            return []
+        }
+
+        var byID: [String: AppVersionEntry] = [:]
+        for row in rows {
+            let extID: String?
+            if let num = row["external_identifier"] as? NSNumber {
+                extID = num.stringValue
+            } else if let str = row["external_identifier"] as? String {
+                extID = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                extID = nil
+            }
+            guard let cleanID = extID, !cleanID.isEmpty, cleanID.allSatisfy(\.isNumber) else {
+                continue
+            }
+
+            let bundleVer = (row["bundle_version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sizeNum = (row["size"] as? NSNumber)?.int64Value
+            let created = (row["created_at"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            if byID[cleanID] == nil {
+                byID[cleanID] = AppVersionEntry(
+                    externalVersionID: cleanID,
+                    bundleVersion: (bundleVer?.isEmpty == false) ? bundleVer : nil,
+                    sizeBytes: sizeNum,
+                    createdAt: (created?.isEmpty == false) ? created : nil
+                )
+            }
+        }
+
+        return byID.values.sorted { (UInt64($0.externalVersionID) ?? 0) > (UInt64($1.externalVersionID) ?? 0) }
     }
 
     private func lookupBatch(ids: [String], country: String) async -> [String: ITunesSearchItem] {
