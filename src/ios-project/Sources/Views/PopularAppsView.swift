@@ -4,41 +4,26 @@ import UniformTypeIdentifiers
 struct PopularAppsView: View {
     @EnvironmentObject var controller: VaultController
 
-    enum AvailabilityFilter: String, CaseIterable, Identifiable {
-        case all = "Все"
-        case ruTop = "Топ RU"
-        case deletedOnly = "Удалённые"
-        case deletedRU = "Нет в RU"
-        case available = "В App Store"
-        case unchecked = "Не проверены"
-
-        var id: String { rawValue }
-    }
-
     private struct ListStats {
         let total: Int
         let deleted: Int
         let deletedRU: Int
-        let available: Int
+        let owned: Int
     }
 
-    @State private var selectedSource: CuratedListSource = .popular
-    @State private var selectedFilter: AvailabilityFilter = .all
-    @State private var selectedIOSMajor: Int? = nil
-    @State private var searchText: String = ""
     @State private var showFileImporter: Bool = false
     @State private var showCustomEditor: Bool = false
     @State private var editorDraftText: String = ""
 
     private var baseItems: [CuratedAppEntry] {
-        switch selectedSource {
+        switch controller.selectedListSource {
         case .popular:
             return controller.popularApps
         case .custom:
             return controller.customApps
         case .byIOS:
             let withIOS = controller.customApps.filter { !$0.iosVersionMap.isEmpty }
-            if let ios = selectedIOSMajor {
+            if let ios = controller.selectedIOSMajor {
                 return withIOS.filter { $0.iosVersionMap[ios] != nil }
             }
             return withIOS
@@ -48,27 +33,31 @@ struct PopularAppsView: View {
     private func computeStats(for items: [CuratedAppEntry]) -> ListStats {
         var del = 0
         var delRU = 0
-        var avail = 0
+        var owned = 0
         for item in items {
             switch item.status {
             case .deletedGlobally: del += 1
             case .deletedInRUAvailableUS: delRU += 1
-            case .availableRU: avail += 1
-            case .unchecked, .checking: break
+            case .availableRU, .unchecked, .checking: break
+            }
+            if item.accountStatus == .owned {
+                owned += 1
             }
         }
-        return ListStats(total: items.count, deleted: del, deletedRU: delRU, available: avail)
+        return ListStats(total: items.count, deleted: del, deletedRU: delRU, owned: owned)
     }
 
     private func computeFiltered(from items: [CuratedAppEntry]) -> [CuratedAppEntry] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let query = controller.listSearchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         var filtered = items.filter { entry in
-            switch selectedFilter {
+            switch controller.selectedListFilter {
             case .all:
                 break
             case .ruTop:
                 if !AppCatalogService.ruTopIDSet.contains(entry.id) { return false }
+            case .ownedOnAccount:
+                if entry.accountStatus != .owned { return false }
             case .deletedOnly:
                 if entry.status != .deletedGlobally && entry.status != .deletedInRUAvailableUS { return false }
             case .deletedRU:
@@ -85,8 +74,7 @@ struct PopularAppsView: View {
                 || (entry.bundleID?.lowercased().contains(query) ?? false)
         }
 
-        if selectedFilter == .ruTop {
-            // If user is in Custom list where some Top 20 IDs aren't present, still preserve exact curated order
+        if controller.selectedListFilter == .ruTop {
             filtered.sort {
                 (AppCatalogService.ruTopOrder[$0.id] ?? Int.max) < (AppCatalogService.ruTopOrder[$1.id] ?? Int.max)
             }
@@ -103,9 +91,9 @@ struct PopularAppsView: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: 10) {
-                    headerControlCard(stats: stats, isEmpty: items.isEmpty)
-                    sourceAndFilterStrip
-                    if selectedSource == .byIOS {
+                    headerControlCard(stats: stats, displayed: displayed)
+                    sourceAndFilterStrip(ownedCount: stats.owned)
+                    if controller.selectedListSource == .byIOS {
                         iosSelectorCard
                     }
                     if displayed.isEmpty {
@@ -113,7 +101,7 @@ struct PopularAppsView: View {
                     } else {
                         ForEach(displayed) { entry in
                             let mappedVersionID: String = {
-                                if selectedSource == .byIOS, let ios = selectedIOSMajor {
+                                if controller.selectedListSource == .byIOS, let ios = controller.selectedIOSMajor {
                                     return entry.iosVersionMap[ios] ?? ""
                                 }
                                 return ""
@@ -129,26 +117,40 @@ struct PopularAppsView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
-                .padding(.bottom, 96)
+                .padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)
             .liquidGlassScreenBackground()
             .navigationTitle("Списки .txt")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .liquidGlassNavigationBar()
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Button {
-                            controller.checkAvailabilityForSource(selectedSource, onlyUnchecked: false)
+                            controller.checkAccountOwnership(for: displayed, onlyUnchecked: false)
+                        } label: {
+                            Label("Проверить список на аккаунте (\(displayed.count))", systemImage: "person.crop.circle.badge.checkmark")
+                        }
+
+                        Button {
+                            controller.checkAccountOwnership(for: displayed, onlyUnchecked: true)
+                        } label: {
+                            Label("Только непроверенные на аккаунте", systemImage: "person.badge.clock")
+                        }
+
+                        Divider()
+
+                        Button {
+                            controller.checkAvailabilityForSource(controller.selectedListSource, onlyUnchecked: false)
                         } label: {
                             Label("Проверить все на удаление", systemImage: "checkmark.shield")
                         }
 
                         Button {
-                            controller.checkAvailabilityForSource(selectedSource, onlyUnchecked: true)
+                            controller.checkAvailabilityForSource(controller.selectedListSource, onlyUnchecked: true)
                         } label: {
-                            Label("Проверить непроверенные", systemImage: "sparkles")
+                            Label("Проверить непроверенные в Store", systemImage: "sparkles")
                         }
 
                         Divider()
@@ -184,7 +186,7 @@ struct PopularAppsView: View {
             ) { result in
                 if case .success(let urls) = result, let first = urls.first {
                     controller.importCustomTxtFile(url: first)
-                    selectedSource = .custom
+                    controller.selectedListSource = .custom
                 }
             }
             .sheet(isPresented: $showCustomEditor) {
@@ -194,13 +196,39 @@ struct PopularAppsView: View {
     }
 
     // MARK: - Minimalist Glass Header & Stats
-    private func headerControlCard(stats: ListStats, isEmpty: Bool) -> some View {
+    private func headerControlCard(stats: ListStats, displayed: [CuratedAppEntry]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 statTile(title: "Всего", value: "\(stats.total)", tint: .primary)
                 statTile(title: "Удалены", value: "\(stats.deleted)", tint: .red)
                 statTile(title: "Нет в RU", value: "\(stats.deletedRU)", tint: .orange)
-                statTile(title: "В Store", value: "\(stats.available)", tint: .green)
+                statTile(title: "На акк.", value: "\(stats.owned)", tint: .green)
+            }
+
+            if controller.isCheckingAccountOwnership {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        ProgressView()
+                            .scaleEffect(0.8)
+                        Text(controller.accountCheckStatusText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer()
+                        Button("Стоп") {
+                            controller.cancelAccountOwnershipCheck()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.red)
+                    }
+                    ProgressView(value: controller.accountCheckProgress)
+                        .tint(.green)
+                }
+            } else if !controller.accountCheckStatusText.isEmpty {
+                Text(controller.accountCheckStatusText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
             }
 
             if controller.isCheckingAvailability || controller.isSyncingPopularList {
@@ -233,29 +261,32 @@ struct PopularAppsView: View {
                     .lineLimit(1)
             }
 
-            HStack(spacing: 8) {
-                Button {
-                    controller.checkAvailabilityForSource(selectedSource, onlyUnchecked: false)
-                } label: {
-                    Label("Проверить", systemImage: "checkmark.shield")
-                }
-                .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: .blue))
-                .disabled(controller.isCheckingAvailability || isEmpty)
-
-                Button {
-                    if selectedSource == .popular {
-                        controller.syncPopularListFromGitHub()
-                    } else {
-                        showFileImporter = true
+            LiquidGlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        controller.checkAccountOwnership(for: displayed, onlyUnchecked: false)
+                    } label: {
+                        Label(
+                            displayed.count <= 50
+                                ? "На аккаунте (\(displayed.count))"
+                                : "На аккаунте (50)",
+                            systemImage: "person.crop.circle.badge.checkmark"
+                        )
                     }
-                } label: {
-                    Label(
-                        selectedSource == .popular ? "Синхр. .txt" : "Импорт .txt",
-                        systemImage: selectedSource == .popular ? "arrow.clockwise" : "doc.text"
-                    )
+                    .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: .blue))
+                    .disabled(controller.isCheckingAccountOwnership || displayed.isEmpty)
+
+                    Button {
+                        let ids = displayed.isEmpty
+                            ? baseItems.map(\.id)
+                            : displayed.map(\.id)
+                        controller.checkAvailability(appIDs: ids, label: "Статус в Store")
+                    } label: {
+                        Label("Статус Store", systemImage: "checkmark.shield")
+                    }
+                    .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .primary))
+                    .disabled(controller.isCheckingAvailability || (displayed.isEmpty && baseItems.isEmpty))
                 }
-                .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .primary))
-                .disabled(controller.isSyncingPopularList)
             }
         }
         .liquidGlassCard(cornerRadius: 20, padding: 12)
@@ -283,41 +314,44 @@ struct PopularAppsView: View {
         )
     }
 
-    // MARK: - Top Sources (3 clean tabs) + Search + Lower Filter Bar (with Топ RU 20!)
-    private var sourceAndFilterStrip: some View {
+    // MARK: - Top Sources + Search + Lower Filter Bar (with Топ RU 20 & На аккаунте!)
+    private func sourceAndFilterStrip(ownedCount: Int) -> some View {
         VStack(spacing: 10) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(CuratedListSource.allCases) { source in
-                        let isSelected = selectedSource == source
-                        let count: Int = {
-                            switch source {
-                            case .popular: return controller.popularApps.count
-                            case .custom: return controller.customApps.count
-                            case .byIOS: return controller.availableCustomIOSVersions.count
-                            }
-                        }()
-                        LiquidGlassFilterChip(
-                            title: source.rawValue,
-                            count: count,
-                            isSelected: isSelected
-                        ) {
-                            selectedSource = source
-                            if source == .byIOS && selectedIOSMajor == nil {
-                                selectedIOSMajor = controller.availableCustomIOSVersions.first
+                LiquidGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        ForEach(CuratedListSource.allCases) { source in
+                            let isSelected = controller.selectedListSource == source
+                            let count: Int = {
+                                switch source {
+                                case .popular: return controller.popularApps.count
+                                case .custom: return controller.customApps.count
+                                case .byIOS: return controller.availableCustomIOSVersions.count
+                                }
+                            }()
+                            LiquidGlassFilterChip(
+                                title: source.rawValue,
+                                count: count,
+                                isSelected: isSelected
+                            ) {
+                                controller.selectedListSource = source
+                                if source == .byIOS && controller.selectedIOSMajor == nil {
+                                    controller.selectedIOSMajor = controller.availableCustomIOSVersions.first
+                                }
                             }
                         }
                     }
+                    .padding(.vertical, 2)
                 }
             }
 
             LiquidGlassInputRow(icon: "magnifyingglass") {
-                TextField("Поиск по названию, банку или ID…", text: $searchText)
+                TextField("Поиск по названию, банку или ID…", text: $controller.listSearchText)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
-                if !searchText.isEmpty {
+                if !controller.listSearchText.isEmpty {
                     Button {
-                        searchText = ""
+                        controller.listSearchText = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
@@ -327,17 +361,37 @@ struct PopularAppsView: View {
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(AvailabilityFilter.allCases) { filter in
-                        LiquidGlassFilterChip(
-                            title: filter.rawValue,
-                            count: filter == .ruTop ? AppCatalogService.ruTopDefinitions.count : nil,
-                            icon: filter == .ruTop ? "star.fill" : nil,
-                            isSelected: selectedFilter == filter
-                        ) {
-                            selectedFilter = filter
+                LiquidGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        ForEach(PopularListFilter.allCases) { filter in
+                            let chipCount: Int? = {
+                                switch filter {
+                                case .ruTop: return AppCatalogService.ruTopDefinitions.count
+                                case .ownedOnAccount: return ownedCount > 0 ? ownedCount : nil
+                                default: return nil
+                                }
+                            }()
+                            let chipIcon: String? = {
+                                switch filter {
+                                case .ruTop: return "star.fill"
+                                case .ownedOnAccount: return "checkmark.seal.fill"
+                                default: return nil
+                                }
+                            }()
+                            let chipTint: Color = filter == .ownedOnAccount ? .green : .blue
+
+                            LiquidGlassFilterChip(
+                                title: filter.rawValue,
+                                count: chipCount,
+                                icon: chipIcon,
+                                tint: chipTint,
+                                isSelected: controller.selectedListFilter == filter
+                            ) {
+                                controller.selectedListFilter = filter
+                            }
                         }
                     }
+                    .padding(.vertical, 2)
                 }
             }
         }
@@ -362,15 +416,18 @@ struct PopularAppsView: View {
                     .foregroundStyle(.secondary)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(controller.availableCustomIOSVersions, id: \.self) { ios in
-                            LiquidGlassFilterChip(
-                                title: "iOS \(ios)",
-                                isSelected: selectedIOSMajor == ios
-                            ) {
-                                selectedIOSMajor = ios
+                    LiquidGlassGroup(spacing: 8) {
+                        HStack(spacing: 8) {
+                            ForEach(controller.availableCustomIOSVersions, id: \.self) { ios in
+                                LiquidGlassFilterChip(
+                                    title: "iOS \(ios)",
+                                    isSelected: controller.selectedIOSMajor == ios
+                                ) {
+                                    controller.selectedIOSMajor = ios
+                                }
                             }
                         }
+                        .padding(.vertical, 2)
                     }
                 }
             }
@@ -379,21 +436,40 @@ struct PopularAppsView: View {
     }
 
     private var emptyStateCard: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "tray")
+        VStack(spacing: 10) {
+            Image(systemName: controller.selectedListFilter == .ownedOnAccount ? "person.crop.circle.badge.questionmark" : "tray")
                 .font(.title2)
                 .foregroundStyle(.secondary)
             Text("Ничего не найдено")
                 .font(.subheadline.weight(.semibold))
-            Text(selectedFilter == .all
-                 ? "Измените запрос или переключите список."
-                 : "Нажмите «Проверить», чтобы просканировать список в App Store.")
+            Text(emptyHintText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            if controller.selectedListFilter == .ownedOnAccount && !baseItems.isEmpty {
+                Button {
+                    controller.checkAccountOwnership(for: baseItems, onlyUnchecked: true)
+                } label: {
+                    Label("Проверить список на аккаунте", systemImage: "person.crop.circle.badge.checkmark")
+                }
+                .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: .blue))
+                .disabled(controller.isCheckingAccountOwnership)
+                .padding(.top, 2)
+            }
         }
         .frame(maxWidth: .infinity)
         .liquidGlassCard(cornerRadius: 20, padding: 20)
+    }
+
+    private var emptyHintText: String {
+        switch controller.selectedListFilter {
+        case .all:
+            return "Измените запрос или переключите список."
+        case .ownedOnAccount:
+            return "Выберите нужный список (например «Топ RU» или «Свой .txt») и нажмите «На аккаунте», чтобы проверить доступность приложений на вашем Apple ID."
+        default:
+            return "Нажмите «Статус Store», чтобы просканировать список в App Store."
+        }
     }
 
     // MARK: - Custom .txt Editor Sheet
@@ -425,7 +501,7 @@ struct PopularAppsView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Сохранить") {
                         controller.saveCustomListText(editorDraftText)
-                        selectedSource = .custom
+                        controller.selectedListSource = .custom
                         showCustomEditor = false
                     }
                     .fontWeight(.semibold)
@@ -479,6 +555,14 @@ private struct PopularAppRowView: View {
                             icon: entry.status.badgeIcon,
                             tint: entry.status.badgeTint
                         )
+
+                        if entry.accountStatus != .unchecked {
+                            LiquidGlassBadge(
+                                text: entry.accountStatus.shortLabel,
+                                icon: entry.accountStatus.badgeIcon,
+                                tint: entry.accountStatus.badgeTint
+                            )
+                        }
 
                         if !mappedVersionID.isEmpty {
                             LiquidGlassBadge(

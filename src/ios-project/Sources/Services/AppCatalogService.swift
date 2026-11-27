@@ -179,6 +179,36 @@ final class AppCatalogService {
         }
     }
 
+    // MARK: - Per-Account Ownership Cache (Keyed by Apple ID DSID)
+    private func accountOwnershipCacheURL(dsid: String) -> URL {
+        let safeDSID = dsid.filter(\.isNumber)
+        let suffix = safeDSID.isEmpty ? "default" : safeDSID
+        return documentsDir.appendingPathComponent("account_ownership_\(suffix).json")
+    }
+
+    func loadAccountOwnershipCache(dsid: String) -> [String: AccountOwnershipStatus] {
+        let url = accountOwnershipCacheURL(dsid: dsid)
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: AccountOwnershipStatus].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    func saveAccountOwnershipCache(_ cache: [String: AccountOwnershipStatus], dsid: String) {
+        let url = accountOwnershipCacheURL(dsid: dsid)
+        if let data = try? JSONEncoder().encode(cache) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    func recordAccountOwnership(appID: String, status: AccountOwnershipStatus, dsid: String) {
+        guard status == .owned || status == .notOwned || status == .unavailable else { return }
+        var cache = loadAccountOwnershipCache(dsid: dsid)
+        cache[appID] = status
+        saveAccountOwnershipCache(cache, dsid: dsid)
+    }
+
     // MARK: - Fast Batch Deleted-Status & App Icon Checker
     func checkAvailability(
         appIDs: [String],

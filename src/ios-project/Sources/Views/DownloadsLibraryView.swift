@@ -29,12 +29,12 @@ struct DownloadsLibraryView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
-                .padding(.bottom, 96)
+                .padding(.bottom, 24)
             }
             .liquidGlassScreenBackground()
             .navigationTitle("Файлы IPA")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .liquidGlassNavigationBar()
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {

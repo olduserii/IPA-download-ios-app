@@ -70,6 +70,13 @@ final class VaultController: ObservableObject {
     // MARK: - Navigation (0: Популярные, 1: Удалённые/ID, 2: Поиск, 3: Файлы IPA, 4: Аккаунт)
     @Published var selectedTab: Int = 0
 
+    // MARK: - Persistent Tab Selections (Preserved Across Tab Switches)
+    @Published var selectedListSource: CuratedListSource = .popular
+    @Published var selectedListFilter: PopularListFilter = .all
+    @Published var selectedIOSMajor: Int? = nil
+    @Published var listSearchText: String = ""
+    @Published var extractorVersionFilter: String = ""
+
     // MARK: - Popular & .txt Lists (IPA_Downloader compatible)
     @Published var popularApps: [CuratedAppEntry] = []
     @Published var customApps: [CuratedAppEntry] = []
@@ -78,6 +85,11 @@ final class VaultController: ObservableObject {
     @Published var isCheckingAvailability: Bool = false
     @Published var availabilityProgress: Double = 0
     @Published var availabilityStatusText: String = ""
+
+    // MARK: - Account Ownership Check State (Check Selected List on Apple ID)
+    @Published var isCheckingAccountOwnership: Bool = false
+    @Published var accountCheckProgress: Double = 0
+    @Published var accountCheckStatusText: String = ""
 
     // MARK: - SideStore Anisette State
     @Published var useSideStoreAnisette: Bool = UserDefaults.standard.object(forKey: "useSideStoreAnisette") as? Bool ?? true {
@@ -142,6 +154,7 @@ final class VaultController: ObservableObject {
     private var downloadTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
     private var availabilityTask: Task<Void, Never>?
+    private var accountCheckTask: Task<Void, Never>?
     private var didBootstrap = false
 
     var availableCustomIOSVersions: [Int] {
@@ -206,6 +219,7 @@ final class VaultController: ObservableObject {
             do {
                 let updated = try await catalogService.syncPopularListFromGitHub()
                 popularApps = updated
+                applySavedAccountOwnershipCache()
                 availabilityStatusText = "Список обновлён: \(updated.count) приложений"
                 log(.success, category: "List", "Синхронизирован AppsList.txt с GitHub (\(updated.count) шт.)")
                 let unchecked = updated.prefix(160).filter { $0.status == .unchecked }.map(\.id)
@@ -224,6 +238,7 @@ final class VaultController: ObservableObject {
             let parsed = try catalogService.saveCustomListRawText(text)
             customListRawText = text
             customApps = parsed
+            applySavedAccountOwnershipCache()
             availabilityStatusText = "Сохранён свой .txt: \(parsed.count) шт."
             log(.success, category: "List", "Обновлён AppsListCustom.txt (\(parsed.count) приложений)")
             if !parsed.isEmpty {
@@ -366,6 +381,195 @@ final class VaultController: ObservableObject {
         if customChanged { customApps = updatedCustom }
     }
 
+    // MARK: - Per-Account Ownership Check (Selected/Filtered List on Apple ID)
+    func applySavedAccountOwnershipCache() {
+        guard let dsid = activeAccount?.dsid, !dsid.isEmpty else {
+            clearAccountOwnershipInMemory()
+            return
+        }
+        let cache = catalogService.loadAccountOwnershipCache(dsid: dsid)
+        applyAccountStatusUpdates(cache, resetUnlisted: true)
+    }
+
+    private func clearAccountOwnershipInMemory() {
+        applyAccountStatusUpdates([:], resetUnlisted: true)
+    }
+
+    private func applyAccountStatusUpdates(_ updates: [String: AccountOwnershipStatus], resetUnlisted: Bool = false) {
+        var updatedPopular = popularApps
+        var popularChanged = false
+        for idx in updatedPopular.indices {
+            let id = updatedPopular[idx].id
+            if let next = updates[id] {
+                if updatedPopular[idx].accountStatus != next {
+                    updatedPopular[idx].accountStatus = next
+                    popularChanged = true
+                }
+            } else if resetUnlisted && updatedPopular[idx].accountStatus != .unchecked {
+                updatedPopular[idx].accountStatus = .unchecked
+                popularChanged = true
+            }
+        }
+        if popularChanged { popularApps = updatedPopular }
+
+        var updatedCustom = customApps
+        var customChanged = false
+        for idx in updatedCustom.indices {
+            let id = updatedCustom[idx].id
+            if let next = updates[id] {
+                if updatedCustom[idx].accountStatus != next {
+                    updatedCustom[idx].accountStatus = next
+                    customChanged = true
+                }
+            } else if resetUnlisted && updatedCustom[idx].accountStatus != .unchecked {
+                updatedCustom[idx].accountStatus = .unchecked
+                customChanged = true
+            }
+        }
+        if customChanged { customApps = updatedCustom }
+    }
+
+    func cancelAccountOwnershipCheck() {
+        accountCheckTask?.cancel()
+        isCheckingAccountOwnership = false
+        accountCheckStatusText = "Проверка аккаунта остановлена"
+    }
+
+    func checkAccountOwnership(for entries: [CuratedAppEntry], onlyUnchecked: Bool = false) {
+        guard isAuthenticated, let account = activeAccount else {
+            accountCheckStatusText = "Войдите в Apple ID на вкладке «Вход», чтобы проверить покупки"
+            selectedTab = 4
+            return
+        }
+        guard !isInspecting && !isDownloading else {
+            accountCheckStatusText = "Дождитесь завершения текущей операции"
+            return
+        }
+
+        accountCheckTask?.cancel()
+
+        var seen = Set<String>()
+        let uniqueEntries = entries.filter { seen.insert($0.id).inserted }
+        let filteredTargets = onlyUnchecked
+            ? uniqueEntries.filter { $0.accountStatus == .unchecked || $0.accountStatus == .unavailable }
+            : uniqueEntries
+
+        guard !filteredTargets.isEmpty else {
+            accountCheckStatusText = "Все приложения из выбранного списка уже проверены"
+            return
+        }
+
+        // Cap batch at 50 items per run to prevent Apple Store rate-limiting
+        let maxBatch = 50
+        let wasCapped = filteredTargets.count > maxBatch
+        let targets = Array(filteredTargets.prefix(maxBatch))
+        let dsid = account.dsid
+
+        isCheckingAccountOwnership = true
+        accountCheckProgress = 0
+        accountCheckStatusText = "Подготовка проверки на аккаунте (\(targets.count) шт.)…"
+
+        accountCheckTask = Task {
+            defer {
+                isCheckingAccountOwnership = false
+                accountCheckTask = nil
+            }
+
+            do {
+                let session = try await getStoreSession()
+                var cache = catalogService.loadAccountOwnershipCache(dsid: dsid)
+                var ownedCount = 0
+                var notOwnedCount = 0
+                var checkedCount = 0
+                let total = targets.count
+
+                log(.info, category: "AccountCheck", "Старт проверки \(total) приложений на аккаунте \(account.email)")
+
+                for (index, entry) in targets.enumerated() {
+                    if Task.isCancelled { break }
+
+                    applyAccountStatusUpdates([entry.id: .checking])
+                    accountCheckStatusText = "Аккаунт \(index + 1)/\(total): \(entry.name)"
+
+                    var resolvedStatus: AccountOwnershipStatus = .unavailable
+                    do {
+                        let result = try await session.inspectDeleted(appID: entry.id)
+                        resolvedStatus = .owned
+                        ownedCount += 1
+
+                        if let icon = StoreMetadataInspector.extractIconURL(from: result.download.metadata) {
+                            catalogService.recordResolvedIcon(
+                                appID: entry.id,
+                                iconURL: icon,
+                                bundleID: result.app.bundleID,
+                                status: nil
+                            )
+                            let iconPatch = CachedAppMetadata(
+                                appID: entry.id,
+                                status: entry.status,
+                                iconURL: icon,
+                                bundleID: result.app.bundleID,
+                                artistName: entry.artistName,
+                                storeVersion: entry.storeVersion,
+                                updatedAt: Date()
+                            )
+                            applyMetadataUpdates([entry.id: iconPatch])
+                        }
+                    } catch is CancellationError {
+                        applyAccountStatusUpdates([entry.id: cache[entry.id] ?? .unchecked])
+                        break
+                    } catch {
+                        if let storeErr = error as? StoreError {
+                            switch storeErr {
+                            case .licenseRequired:
+                                resolvedStatus = .notOwned
+                                notOwnedCount += 1
+                            case .sessionExpired:
+                                applyAccountStatusUpdates([entry.id: cache[entry.id] ?? .unchecked])
+                                catalogService.saveAccountOwnershipCache(cache, dsid: dsid)
+                                accountCheckStatusText = "Сессия Apple ID истекла — войдите заново"
+                                log(.error, category: "AccountCheck", "Сессия истекла во время проверки списка")
+                                return
+                            default:
+                                resolvedStatus = .unavailable
+                            }
+                        } else {
+                            resolvedStatus = .unavailable
+                        }
+                    }
+
+                    checkedCount += 1
+                    cache[entry.id] = resolvedStatus
+                    applyAccountStatusUpdates([entry.id: resolvedStatus])
+                    accountCheckProgress = Double(checkedCount) / Double(max(1, total))
+
+                    if checkedCount % 3 == 0 {
+                        catalogService.saveAccountOwnershipCache(cache, dsid: dsid)
+                    }
+
+                    if index + 1 < total && !Task.isCancelled {
+                        try? await Task.sleep(nanoseconds: 120_000_000)
+                    }
+                }
+
+                catalogService.saveAccountOwnershipCache(cache, dsid: dsid)
+
+                if !Task.isCancelled {
+                    accountCheckProgress = 1.0
+                    let capNote = wasCapped ? " (первые \(maxBatch))" : ""
+                    accountCheckStatusText = "На аккаунте: \(ownedCount) из \(checkedCount) • нет: \(notOwnedCount)\(capNote)"
+                    log(.success, category: "AccountCheck", "Проверено \(checkedCount) шт.: доступно на аккаунте \(ownedCount), нет лицензии \(notOwnedCount)")
+                }
+            } catch is CancellationError {
+                accountCheckStatusText = "Проверка аккаунта отменена"
+            } catch {
+                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                accountCheckStatusText = "Ошибка проверки: \(msg)"
+                log(.error, category: "AccountCheck", msg)
+            }
+        }
+    }
+
     func openCuratedApp(_ entry: CuratedAppEntry, externalVersionID: String = "") {
         appInput = entry.id
         manualVersionInput = externalVersionID
@@ -460,6 +664,7 @@ final class VaultController: ObservableObject {
             appleId = saved.email
             isAuthenticated = true
             authStatusText = "Сессия восстановлена: \(saved.email)"
+            applySavedAccountOwnershipCache()
             log(.success, category: "Auth", "Сохранённая сессия восстановлена из Keychain (\(saved.email))")
         } catch {
             log(.warning, category: "Auth", "Не удалось восстановить сохранённую сессию — требуется повторный вход")
@@ -562,6 +767,7 @@ final class VaultController: ObservableObject {
                     twoFactorCode = ""
                     pendingCookies = []
                     authStatusText = "Вход выполнен: \(account.email)"
+                    applySavedAccountOwnershipCache()
                     log(.success, category: "Auth", "Успешный вход! Storefront=\(account.storefront), pod=\(account.pod ?? "default")")
                 }
             } catch is CancellationError {
@@ -613,6 +819,9 @@ final class VaultController: ObservableObject {
     func signOut() {
         authTask?.cancel()
         downloadTask?.cancel()
+        accountCheckTask?.cancel()
+        isCheckingAccountOwnership = false
+        accountCheckStatusText = ""
         resetTwoFactor()
         resetStoreSession()
         try? KeychainKBSync().clear()
@@ -621,6 +830,7 @@ final class VaultController: ObservableObject {
         isAuthenticated = false
         password = ""
         resolvedApp = nil
+        clearAccountOwnershipInMemory()
         authStatusText = "Выход выполнен"
         log(.info, category: "Auth", "Сессия и kbsync очищены")
     }
@@ -690,6 +900,10 @@ final class VaultController: ObservableObject {
 
         Task {
             defer { isInspecting = false }
+            if let runningCheck = accountCheckTask {
+                runningCheck.cancel()
+                await runningCheck.value
+            }
             do {
                 let session = try await getStoreSession()
                 let numericID = AppIDParser.extractNumericID(from: rawInput)
@@ -774,6 +988,10 @@ final class VaultController: ObservableObject {
                 )
 
                 resolvedApp = bundle
+                if let dsid = activeAccount?.dsid, !dsid.isEmpty {
+                    catalogService.recordAccountOwnership(appID: bundle.app.id, status: .owned, dsid: dsid)
+                    applyAccountStatusUpdates([bundle.app.id: .owned])
+                }
                 extractorStatusText = "Найдено: \(bundle.app.name) • версий: \(bundle.versions.count)"
                 log(.success, category: "Extractor", "\(bundle.app.name) (\(bundle.app.bundleID)) — доступно \(bundle.versions.count) версий (\(bundle.isDeletedDirect ? "Deleted Direct" : "Catalog"))")
 
@@ -781,6 +999,13 @@ final class VaultController: ObservableObject {
                     startDownload(bundle: bundle, versionID: bundle.latestDownload.externalVersionID)
                 }
             } catch {
+                if let storeErr = error as? StoreError,
+                   storeErr == .licenseRequired,
+                   let appID = AppIDParser.extractNumericID(from: rawInput),
+                   let dsid = activeAccount?.dsid, !dsid.isEmpty {
+                    catalogService.recordAccountOwnership(appID: appID, status: .notOwned, dsid: dsid)
+                    applyAccountStatusUpdates([appID: .notOwned])
+                }
                 let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 extractorErrorText = msg
                 extractorStatusText = "Не удалось получить данные"
@@ -808,6 +1033,10 @@ final class VaultController: ObservableObject {
             defer { try? fm.removeItem(at: scratch) }
 
             do {
+                if let runningCheck = accountCheckTask {
+                    runningCheck.cancel()
+                    await runningCheck.value
+                }
                 try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
                 let session = try await getStoreSession()
                 let descriptor: StoreDownload

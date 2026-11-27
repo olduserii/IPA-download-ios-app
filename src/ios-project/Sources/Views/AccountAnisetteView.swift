@@ -15,13 +15,13 @@ struct AccountAnisetteView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
-                .padding(.bottom, 96)
+                .padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)
             .liquidGlassScreenBackground()
             .navigationTitle("Аккаунт и Anisette")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .liquidGlassNavigationBar()
         }
     }
 
@@ -177,28 +177,30 @@ struct AccountAnisetteView: View {
                     .keyboardType(.URL)
             }
 
-            HStack(spacing: 8) {
-                Button {
-                    controller.testSideStoreAnisette()
-                } label: {
-                    HStack(spacing: 6) {
-                        if controller.isTestingAnisette {
-                            ProgressView().tint(.white)
-                        } else {
-                            Image(systemName: "waveform.path.ecg")
+            LiquidGlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        controller.testSideStoreAnisette()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if controller.isTestingAnisette {
+                                ProgressView().tint(.white)
+                            } else {
+                                Image(systemName: "waveform.path.ecg")
+                            }
+                            Text("Тест сервера")
                         }
-                        Text("Тест сервера")
                     }
-                }
-                .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: .blue))
-                .disabled(controller.isTestingAnisette)
+                    .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: .blue))
+                    .disabled(controller.isTestingAnisette)
 
-                Button {
-                    Task { await controller.refreshAnisetteServers() }
-                } label: {
-                    Label("Обновить", systemImage: "arrow.triangle.2.circlepath")
+                    Button {
+                        Task { await controller.refreshAnisetteServers() }
+                    } label: {
+                        Label("Обновить", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .primary))
                 }
-                .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .primary))
             }
 
             Text("Статус Anisette: \(controller.anisetteStatusText)")

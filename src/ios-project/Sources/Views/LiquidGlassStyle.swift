@@ -26,13 +26,58 @@ struct LiquidGlassBackground: View {
     }
 }
 
+// MARK: - Native iOS 26 Navigation Chrome Helper
+struct LiquidGlassNavigationBarModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            // Native iOS 26 renders floating interactive Liquid Glass toolbar buttons automatically
+            content
+        } else {
+            content.toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        }
+        #else
+        content.toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        #endif
+    }
+}
+
 extension View {
     func liquidGlassScreenBackground() -> some View {
         self.background(LiquidGlassBackground())
     }
+
+    func liquidGlassNavigationBar() -> some View {
+        self.modifier(LiquidGlassNavigationBarModifier())
+    }
 }
 
-// MARK: - Crystal-Clear Transparent Liquid Glass Card (Telegram / Apple iOS 26 Style)
+// MARK: - Native iOS 26 GlassEffectContainer Wrapper (Optical Blending & Morphing)
+struct LiquidGlassGroup<Content: View>: View {
+    var spacing: CGFloat = 8
+    let content: () -> Content
+
+    init(spacing: CGFloat = 8, @ViewBuilder content: @escaping () -> Content) {
+        self.spacing = spacing
+        self.content = content
+    }
+
+    var body: some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: spacing) {
+                content()
+            }
+        } else {
+            content()
+        }
+        #else
+        content()
+        #endif
+    }
+}
+
+// MARK: - Crystal-Clear Native Liquid Glass Card (Apple iOS 26 Optical Refraction)
 struct LiquidGlassCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     var cornerRadius: CGFloat = 20
@@ -45,7 +90,7 @@ struct LiquidGlassCardModifier: ViewModifier {
         if #available(iOS 26.0, *) {
             content
                 .padding(padding)
-                .glassEffect(.regular, in: shape)
+                .glassEffect(Glass.regular, in: shape)
         } else {
             clearGlassBody(content: content, shape: shape)
         }
@@ -93,7 +138,7 @@ extension View {
     }
 }
 
-// MARK: - Minimalist Transparent Glass Badge & Filter Chip
+// MARK: - Minimalist Transparent Glass Badge & Interactive Filter Chip
 struct LiquidGlassBadge: View {
     @Environment(\.colorScheme) private var colorScheme
     let text: String
@@ -140,27 +185,47 @@ struct LiquidGlassFilterChip: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                if let icon = icon {
-                    Image(systemName: icon)
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                if let count = count {
-                    Text("\(count)")
-                        .font(.caption2.monospacedDigit().weight(.semibold))
-                        .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.secondary)
-                }
+        let label = HStack(spacing: 5) {
+            if let icon = icon {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
             }
-            .foregroundStyle(isSelected ? Color.white : Color.primary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7.5)
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+            if let count = count {
+                Text("\(count)")
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.92) : Color.secondary)
+            }
+        }
+        .foregroundStyle(isSelected ? Color.white : Color.primary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7.5)
+
+        Button(action: action) {
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *) {
+                let chipGlass: Glass = isSelected
+                    ? Glass.regular.tint(tint).interactive()
+                    : Glass.regular.interactive()
+                label
+                    .glassEffect(chipGlass, in: Capsule())
+            } else {
+                fallbackChip(label)
+            }
+            #else
+            fallbackChip(label)
+            #endif
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func fallbackChip<V: View>(_ label: V) -> some View {
+        label
             .background {
                 if isSelected {
-                    Capsule().fill(Color.blue)
+                    Capsule().fill(tint)
                 } else {
                     ZStack {
                         Capsule().fill(.ultraThinMaterial)
@@ -176,25 +241,40 @@ struct LiquidGlassFilterChip: View {
                     lineWidth: 0.75
                 )
             }
-        }
-        .buttonStyle(.plain)
     }
 }
 
-// MARK: - Minimalist Glass Buttons
+// MARK: - Native Interactive iOS 26 Liquid Glass Buttons
 struct LiquidGlassPrimaryButtonStyle: ButtonStyle {
     var tint: Color = .blue
 
+    @ViewBuilder
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        configuration.label
+        let base = configuration.label
             .font(.subheadline.weight(.semibold))
             .lineLimit(1)
-            .minimumScaleFactor(0.85)
+            .minimumScaleFactor(0.82)
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 12)
             .padding(.vertical, 11)
+
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            base
+                .glassEffect(Glass.regular.tint(tint).interactive(), in: shape)
+                .opacity(configuration.isPressed ? 0.88 : 1.0)
+        } else {
+            fallbackBody(base, shape: shape, isPressed: configuration.isPressed)
+        }
+        #else
+        fallbackBody(base, shape: shape, isPressed: configuration.isPressed)
+        #endif
+    }
+
+    private func fallbackBody<V: View>(_ base: V, shape: RoundedRectangle, isPressed: Bool) -> some View {
+        base
             .background {
                 ZStack {
                     shape.fill(tint)
@@ -210,9 +290,9 @@ struct LiquidGlassPrimaryButtonStyle: ButtonStyle {
             .overlay {
                 shape.strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75)
             }
-            .opacity(configuration.isPressed ? 0.82 : 1.0)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .opacity(isPressed ? 0.82 : 1.0)
+            .scaleEffect(isPressed ? 0.98 : 1.0)
+            .animation(.easeOut(duration: 0.14), value: isPressed)
     }
 }
 
@@ -220,16 +300,33 @@ struct LiquidGlassSecondaryButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var colorScheme
     var tint: Color = .primary
 
+    @ViewBuilder
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        configuration.label
+        let base = configuration.label
             .font(.subheadline.weight(.semibold))
             .lineLimit(1)
-            .minimumScaleFactor(0.85)
+            .minimumScaleFactor(0.82)
             .foregroundStyle(tint)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 12)
             .padding(.vertical, 11)
+
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            base
+                .glassEffect(Glass.regular.interactive(), in: shape)
+                .opacity(configuration.isPressed ? 0.85 : 1.0)
+        } else {
+            fallbackBody(base, shape: shape, isPressed: configuration.isPressed)
+        }
+        #else
+        fallbackBody(base, shape: shape, isPressed: configuration.isPressed)
+        #endif
+    }
+
+    private func fallbackBody<V: View>(_ base: V, shape: RoundedRectangle, isPressed: Bool) -> some View {
+        base
             .background {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
@@ -242,9 +339,9 @@ struct LiquidGlassSecondaryButtonStyle: ButtonStyle {
                     lineWidth: 0.75
                 )
             }
-            .opacity(configuration.isPressed ? 0.78 : 1.0)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .opacity(isPressed ? 0.78 : 1.0)
+            .scaleEffect(isPressed ? 0.98 : 1.0)
+            .animation(.easeOut(duration: 0.14), value: isPressed)
     }
 }
 
@@ -261,7 +358,7 @@ struct LiquidGlassInputRow<Content: View>: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        HStack(spacing: 10) {
+        let inner = HStack(spacing: 10) {
             Image(systemName: icon)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
@@ -270,18 +367,33 @@ struct LiquidGlassInputRow<Content: View>: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background {
-            ZStack {
-                shape.fill(.ultraThinMaterial)
-                shape.fill(colorScheme == .dark ? Color.white.opacity(0.04) : Color.white.opacity(0.65))
+
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            inner
+                .glassEffect(Glass.regular, in: shape)
+        } else {
+            fallbackRow(inner, shape: shape)
+        }
+        #else
+        fallbackRow(inner, shape: shape)
+        #endif
+    }
+
+    private func fallbackRow<V: View>(_ inner: V, shape: RoundedRectangle) -> some View {
+        inner
+            .background {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(colorScheme == .dark ? Color.white.opacity(0.04) : Color.white.opacity(0.65))
+                }
             }
-        }
-        .overlay {
-            shape.strokeBorder(
-                colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.08),
-                lineWidth: 0.75
-            )
-        }
+            .overlay {
+                shape.strokeBorder(
+                    colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.08),
+                    lineWidth: 0.75
+                )
+            }
     }
 }
 
@@ -525,7 +637,7 @@ struct AppIconView: View {
     }
 }
 
-// MARK: - Availability Status Color Helper
+// MARK: - Availability & Account Ownership Badge Styling
 extension AppAvailabilityStatus {
     var badgeTint: Color {
         switch self {
@@ -544,6 +656,28 @@ extension AppAvailabilityStatus {
         case .availableRU: return "checkmark.circle.fill"
         case .deletedInRUAvailableUS: return "globe"
         case .deletedGlobally: return "archivebox.fill"
+        }
+    }
+}
+
+extension AccountOwnershipStatus {
+    var badgeTint: Color {
+        switch self {
+        case .unchecked: return .secondary
+        case .checking: return .blue
+        case .owned: return .green
+        case .notOwned: return .red
+        case .unavailable: return .secondary
+        }
+    }
+
+    var badgeIcon: String {
+        switch self {
+        case .unchecked: return "circle"
+        case .checking: return "arrow.triangle.2.circlepath"
+        case .owned: return "checkmark.seal.fill"
+        case .notOwned: return "lock.fill"
+        case .unavailable: return "questionmark.circle"
         }
     }
 }

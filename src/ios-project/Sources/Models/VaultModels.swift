@@ -33,6 +33,36 @@ enum AppAvailabilityStatus: String, Codable, Hashable, CaseIterable {
     }
 }
 
+enum AccountOwnershipStatus: String, Codable, Hashable, CaseIterable {
+    case unchecked = "unchecked"
+    case checking = "checking"
+    case owned = "owned"
+    case notOwned = "not_owned"
+    case unavailable = "unavailable"
+
+    var shortLabel: String {
+        switch self {
+        case .unchecked: return ""
+        case .checking: return "Аккаунт…"
+        case .owned: return "На аккаунте"
+        case .notOwned: return "Нет на акк."
+        case .unavailable: return "Нет ответа"
+        }
+    }
+}
+
+enum PopularListFilter: String, CaseIterable, Identifiable {
+    case all = "Все"
+    case ruTop = "Топ RU"
+    case ownedOnAccount = "На аккаунте"
+    case deletedOnly = "Удалённые"
+    case deletedRU = "Нет в RU"
+    case available = "В App Store"
+    case unchecked = "Не проверены"
+
+    var id: String { rawValue }
+}
+
 struct CuratedAppEntry: Identifiable, Codable, Hashable {
     let id: String // Numeric adamId
     var name: String
@@ -40,6 +70,7 @@ struct CuratedAppEntry: Identifiable, Codable, Hashable {
     var purchaseKind: String?
     var purchaseDate: String?
     var status: AppAvailabilityStatus
+    var accountStatus: AccountOwnershipStatus
     var iconURL: String?
     var bundleID: String?
     var artistName: String?
@@ -52,6 +83,7 @@ struct CuratedAppEntry: Identifiable, Codable, Hashable {
         purchaseKind: String? = nil,
         purchaseDate: String? = nil,
         status: AppAvailabilityStatus = .unchecked,
+        accountStatus: AccountOwnershipStatus = .unchecked,
         iconURL: String? = nil,
         bundleID: String? = nil,
         artistName: String? = nil,
@@ -63,6 +95,7 @@ struct CuratedAppEntry: Identifiable, Codable, Hashable {
         self.purchaseKind = purchaseKind
         self.purchaseDate = purchaseDate
         self.status = status
+        self.accountStatus = accountStatus
         self.iconURL = iconURL
         self.bundleID = bundleID
         self.artistName = artistName

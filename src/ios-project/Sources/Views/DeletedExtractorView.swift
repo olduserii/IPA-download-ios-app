@@ -2,11 +2,10 @@ import SwiftUI
 
 struct DeletedExtractorView: View {
     @EnvironmentObject var controller: VaultController
-    @State private var versionFilter: String = ""
 
     private var filteredVersions: [String] {
         guard let bundle = controller.resolvedApp else { return [] }
-        let q = versionFilter.trimmingCharacters(in: .whitespacesAndNewlines)
+        let q = controller.extractorVersionFilter.trimmingCharacters(in: .whitespacesAndNewlines)
         if q.isEmpty { return bundle.versions }
         return bundle.versions.filter { $0.contains(q) }
     }
@@ -40,13 +39,13 @@ struct DeletedExtractorView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
-                .padding(.bottom, 96)
+                .padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)
             .liquidGlassScreenBackground()
             .navigationTitle("Удалённые по ID")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .liquidGlassNavigationBar()
         }
     }
 
@@ -137,22 +136,24 @@ struct DeletedExtractorView: View {
             .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: .blue))
             .disabled(controller.isInspecting || controller.isDownloading || controller.appInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-            HStack(spacing: 8) {
-                Button {
-                    controller.inspectApp(forceDirectDeleted: false)
-                } label: {
-                    Label("Каталог", systemImage: "magnifyingglass")
-                }
-                .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .primary))
-                .disabled(controller.isInspecting || controller.isDownloading || controller.appInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            LiquidGlassGroup(spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        controller.inspectApp(forceDirectDeleted: false)
+                    } label: {
+                        Label("Каталог", systemImage: "magnifyingglass")
+                    }
+                    .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .primary))
+                    .disabled(controller.isInspecting || controller.isDownloading || controller.appInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                Button {
-                    controller.checkEnteredAppIDStatus()
-                } label: {
-                    Label("Статус ID", systemImage: "checkmark.shield")
+                    Button {
+                        controller.checkEnteredAppIDStatus()
+                    } label: {
+                        Label("Статус ID", systemImage: "checkmark.shield")
+                    }
+                    .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .primary))
+                    .disabled(controller.appInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
-                .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .primary))
-                .disabled(controller.appInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
             Text("Каскад Apple: ent/download (kbsync) → volumeStore → redownload → updateProduct.")
@@ -315,7 +316,7 @@ struct DeletedExtractorView: View {
 
             if bundle.versions.count > 6 {
                 LiquidGlassInputRow(icon: "line.3.horizontal.decrease.circle") {
-                    TextField("Фильтр по номеру версии…", text: $versionFilter)
+                    TextField("Фильтр по номеру версии…", text: $controller.extractorVersionFilter)
                         .keyboardType(.numberPad)
                 }
             }

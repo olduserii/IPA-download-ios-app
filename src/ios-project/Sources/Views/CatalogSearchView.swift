@@ -89,13 +89,13 @@ struct CatalogSearchView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
-                .padding(.bottom, 96)
+                .padding(.bottom, 24)
             }
             .scrollDismissesKeyboard(.interactively)
             .liquidGlassScreenBackground()
             .navigationTitle("Поиск App Store")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .liquidGlassNavigationBar()
         }
     }
 
@@ -124,26 +124,29 @@ struct CatalogSearchView: View {
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    Text("Витрина:")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
+                LiquidGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text("Витрина:")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
 
-                    LiquidGlassFilterChip(
-                        title: "Россия (RU)",
-                        isSelected: controller.searchCountry == "ru"
-                    ) {
-                        controller.searchCountry = "ru"
-                        controller.searchCatalog()
-                    }
+                        LiquidGlassFilterChip(
+                            title: "Россия (RU)",
+                            isSelected: controller.searchCountry == "ru"
+                        ) {
+                            controller.searchCountry = "ru"
+                            controller.searchCatalog()
+                        }
 
-                    LiquidGlassFilterChip(
-                        title: "США (US)",
-                        isSelected: controller.searchCountry == "us"
-                    ) {
-                        controller.searchCountry = "us"
-                        controller.searchCatalog()
+                        LiquidGlassFilterChip(
+                            title: "США (US)",
+                            isSelected: controller.searchCountry == "us"
+                        ) {
+                            controller.searchCountry = "us"
+                            controller.searchCatalog()
+                        }
                     }
+                    .padding(.vertical, 2)
                 }
             }
         }
