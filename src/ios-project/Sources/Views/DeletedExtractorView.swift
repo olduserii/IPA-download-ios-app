@@ -2,7 +2,6 @@ import SwiftUI
 
 struct DeletedExtractorView: View {
     @EnvironmentObject var controller: VaultController
-    @Environment(\.openURL) private var openURL
 
     private var filteredVersions: [AppVersionEntry] {
         guard let bundle = controller.resolvedApp else { return [] }
@@ -307,20 +306,27 @@ struct DeletedExtractorView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(bundle.availability == .deletedGlobally
                          ? "Приложение удалено из App Store и не куплено на текущем Apple ID — скачать можно только с аккаунта, на котором оно ранее было загружено."
-                         : "Приложение доступно в App Store, но ещё не добавлено на ваш Apple ID. Откройте его в App Store, нажмите «Загрузить» и вернитесь сюда — после этого скачается любая версия ниже.")
+                         : "Приложение доступно в App Store, но ещё не добавлено на ваш Apple ID. Нажмите «Приобрести на аккаунт» или сразу «Скачать» на любой версии — лицензия оформится автоматически.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
-                    if bundle.availability != .deletedGlobally,
-                       let appStoreURL = URL(string: "https://apps.apple.com/app/id\(bundle.appID)") {
+                    if bundle.availability != .deletedGlobally {
                         LiquidGlassGroup(spacing: 8) {
                             HStack(spacing: 8) {
                                 Button {
-                                    openURL(appStoreURL)
+                                    controller.acquireLicenseForResolvedApp()
                                 } label: {
-                                    Label("Открыть в App Store", systemImage: "arrow.up.right.square.fill")
+                                    HStack(spacing: 6) {
+                                        if controller.isAcquiringLicense {
+                                            ProgressView().tint(.white)
+                                        } else {
+                                            Image(systemName: "cart.badge.plus")
+                                        }
+                                        Text("Приобрести на аккаунт")
+                                    }
                                 }
-                                .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: .blue))
+                                .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: .green))
+                                .disabled(controller.isAcquiringLicense || controller.isInspecting || controller.isDownloading)
 
                                 Button {
                                     controller.inspectApp(forceDirectDeleted: false)
@@ -328,7 +334,7 @@ struct DeletedExtractorView: View {
                                     Label("Обновить", systemImage: "arrow.clockwise")
                                 }
                                 .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .primary))
-                                .disabled(controller.isInspecting)
+                                .disabled(controller.isInspecting || controller.isAcquiringLicense)
                             }
                         }
                     }

@@ -261,6 +261,14 @@ struct PopularAppsView: View {
                     .lineLimit(1)
             }
 
+            Toggle(isOn: $controller.autoAcquireFreeOnAccountCheck) {
+                Text("Приобрести и добавить на аккаунт доступные")
+                    .font(.caption.weight(.medium))
+                    .lineLimit(2)
+            }
+            .tint(.green)
+            .disabled(controller.isCheckingAccountOwnership)
+
             LiquidGlassGroup(spacing: 8) {
                 HStack(spacing: 8) {
                     Button {
@@ -270,10 +278,12 @@ struct PopularAppsView: View {
                             displayed.count <= 50
                                 ? "На аккаунте (\(displayed.count))"
                                 : "На аккаунте (50)",
-                            systemImage: "person.crop.circle.badge.checkmark"
+                            systemImage: controller.autoAcquireFreeOnAccountCheck
+                                ? "cart.badge.plus"
+                                : "person.crop.circle.badge.checkmark"
                         )
                     }
-                    .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: .blue))
+                    .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: controller.autoAcquireFreeOnAccountCheck ? .green : .blue))
                     .disabled(controller.isCheckingAccountOwnership || displayed.isEmpty)
 
                     Button {

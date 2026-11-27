@@ -1,4 +1,4 @@
-name: Build IPAVault (Liquid Glass + SideStore Anisette + IPA_Downloader Lists)
+name: Build IPA Dowloader 4.0 (Liquid Glass + SideStore Anisette)
 
 on:
   workflow_dispatch:
@@ -125,19 +125,19 @@ jobs:
         run: |
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/IPAVault.app"
           test -d "$APP_PATH"
-          rm -rf build/Payload IPAVault-SideStoreAnisette-unsigned.ipa
+          rm -rf build/Payload IPA-Dowloader-4.0-unsigned.ipa
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/IPAVault.app
           codesign --remove build/Payload/IPAVault.app || true
           rm -rf build/Payload/IPAVault.app/_CodeSignature
           rm -f build/Payload/IPAVault.app/embedded.mobileprovision
-          (cd build && zip -qr ../IPAVault-SideStoreAnisette-unsigned.ipa Payload)
-          ls -lh IPAVault-SideStoreAnisette-unsigned.ipa
+          (cd build && zip -qr ../IPA-Dowloader-4.0-unsigned.ipa Payload)
+          ls -lh IPA-Dowloader-4.0-unsigned.ipa
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: IPAVault-SideStoreAnisette-unsigned-ipa
-          path: ${{ steps.project.outputs.dir }}/IPAVault-SideStoreAnisette-unsigned.ipa
+          name: IPA-Dowloader-4.0-unsigned-ipa
+          path: ${{ steps.project.outputs.dir }}/IPA-Dowloader-4.0-unsigned.ipa
           if-no-files-found: error
           retention-days: 30

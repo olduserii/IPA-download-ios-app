@@ -90,6 +90,10 @@ final class VaultController: ObservableObject {
     @Published var isCheckingAccountOwnership: Bool = false
     @Published var accountCheckProgress: Double = 0
     @Published var accountCheckStatusText: String = ""
+    @Published var autoAcquireFreeOnAccountCheck: Bool = UserDefaults.standard.object(forKey: "autoAcquireFreeOnAccountCheck") as? Bool ?? false {
+        didSet { UserDefaults.standard.set(autoAcquireFreeOnAccountCheck, forKey: "autoAcquireFreeOnAccountCheck") }
+    }
+    @Published var isAcquiringLicense: Bool = false
 
     // MARK: - SideStore Anisette State
     @Published var useSideStoreAnisette: Bool = UserDefaults.standard.object(forKey: "useSideStoreAnisette") as? Bool ?? true {
@@ -464,10 +468,13 @@ final class VaultController: ObservableObject {
         let wasCapped = filteredTargets.count > maxBatch
         let targets = Array(filteredTargets.prefix(maxBatch))
         let dsid = account.dsid
+        let shouldAutoAcquire = autoAcquireFreeOnAccountCheck
 
         isCheckingAccountOwnership = true
         accountCheckProgress = 0
-        accountCheckStatusText = "Подготовка проверки на аккаунте (\(targets.count) шт.)…"
+        accountCheckStatusText = shouldAutoAcquire
+            ? "Подготовка проверки и покупки (\(targets.count) шт.)…"
+            : "Подготовка проверки на аккаунте (\(targets.count) шт.)…"
 
         accountCheckTask = Task {
             defer {
@@ -479,13 +486,14 @@ final class VaultController: ObservableObject {
                 let session = try await getStoreSession()
                 var cache = catalogService.loadAccountOwnershipCache(dsid: dsid)
                 var ownedCount = 0
+                var acquiredCount = 0
                 var notOwnedCount = 0
                 var checkedCount = 0
                 let total = targets.count
 
-                log(.info, category: "AccountCheck", "Старт проверки \(total) приложений на аккаунте \(account.email)")
+                log(.info, category: "AccountCheck", "Старт проверки \(total) приложений на аккаунте \(account.email) (автопокупка: \(shouldAutoAcquire ? "вкл" : "выкл"))")
 
-                for (index, entry) in targets.enumerated() {
+                accountLoop: for (index, entry) in targets.enumerated() {
                     if Task.isCancelled { break }
 
                     applyAccountStatusUpdates([entry.id: .checking])
@@ -517,13 +525,38 @@ final class VaultController: ObservableObject {
                         }
                     } catch is CancellationError {
                         applyAccountStatusUpdates([entry.id: cache[entry.id] ?? .unchecked])
-                        break
+                        break accountLoop
                     } catch {
                         if let storeErr = error as? StoreError {
                             switch storeErr {
                             case .licenseRequired:
-                                resolvedStatus = .notOwned
-                                notOwnedCount += 1
+                                if shouldAutoAcquire && entry.status != .deletedGlobally {
+                                    accountCheckStatusText = "Покупка \(index + 1)/\(total): \(entry.name)…"
+                                    do {
+                                        let preferredCountry: String? = entry.status == .deletedInRUAvailableUS ? "us" : nil
+                                        try await session.acquireFreeLicense(appID: entry.id, country: preferredCountry)
+                                        resolvedStatus = .owned
+                                        ownedCount += 1
+                                        acquiredCount += 1
+                                        log(.success, category: "Purchase", "Приобретено на аккаунт: \(entry.name) (ID \(entry.id))")
+                                    } catch is CancellationError {
+                                        applyAccountStatusUpdates([entry.id: cache[entry.id] ?? .unchecked])
+                                        break accountLoop
+                                    } catch {
+                                        if (error as? StoreError) == .sessionExpired {
+                                            applyAccountStatusUpdates([entry.id: cache[entry.id] ?? .unchecked])
+                                            catalogService.saveAccountOwnershipCache(cache, dsid: dsid)
+                                            accountCheckStatusText = "Сессия Apple ID истекла — войдите заново"
+                                            log(.error, category: "AccountCheck", "Сессия истекла во время покупки")
+                                            return
+                                        }
+                                        resolvedStatus = .notOwned
+                                        notOwnedCount += 1
+                                    }
+                                } else {
+                                    resolvedStatus = .notOwned
+                                    notOwnedCount += 1
+                                }
                             case .sessionExpired:
                                 applyAccountStatusUpdates([entry.id: cache[entry.id] ?? .unchecked])
                                 catalogService.saveAccountOwnershipCache(cache, dsid: dsid)
@@ -557,8 +590,9 @@ final class VaultController: ObservableObject {
                 if !Task.isCancelled {
                     accountCheckProgress = 1.0
                     let capNote = wasCapped ? " (первые \(maxBatch))" : ""
-                    accountCheckStatusText = "На аккаунте: \(ownedCount) из \(checkedCount) • нет: \(notOwnedCount)\(capNote)"
-                    log(.success, category: "AccountCheck", "Проверено \(checkedCount) шт.: доступно на аккаунте \(ownedCount), нет лицензии \(notOwnedCount)")
+                    let addedNote = acquiredCount > 0 ? " (добавлено: \(acquiredCount))" : ""
+                    accountCheckStatusText = "На аккаунте: \(ownedCount) из \(checkedCount)\(addedNote) • нет: \(notOwnedCount)\(capNote)"
+                    log(.success, category: "AccountCheck", "Проверено \(checkedCount) шт.: на аккаунте \(ownedCount), куплено новых \(acquiredCount), нет лицензии \(notOwnedCount)")
                 }
             } catch is CancellationError {
                 accountCheckStatusText = "Проверка аккаунта отменена"
@@ -947,7 +981,7 @@ final class VaultController: ObservableObject {
                 } else {
                     do {
                         let app = try await session.lookup(rawInput)
-                        let dl = try await session.descriptor(app: app, externalVersionID: cleanVersion)
+                        let dl = try await session.descriptor(app: app, externalVersionID: cleanVersion, acquireFreeLicense: false)
                         appObj = app
                         downloadObj = dl
                         isDeletedDirect = false
@@ -1117,6 +1151,46 @@ final class VaultController: ObservableObject {
         return true
     }
 
+    // MARK: - Native In-App Free License Purchase (Apple buyProduct, same as IPA_Downloader / ipatool)
+    func acquireLicenseForResolvedApp() {
+        guard let bundle = resolvedApp else { return }
+        guard isAuthenticated, let dsid = activeAccount?.dsid, !dsid.isEmpty else {
+            extractorErrorText = "Войдите в Apple ID на вкладке «Вход», чтобы добавить приложение на аккаунт."
+            selectedTab = 4
+            return
+        }
+        guard !isAcquiringLicense && !isInspecting && !isDownloading else { return }
+
+        isAcquiringLicense = true
+        extractorErrorText = ""
+        extractorStatusText = "Приобретение лицензии для \(bundle.appName)…"
+
+        Task {
+            defer { isAcquiringLicense = false }
+            if let runningCheck = accountCheckTask {
+                runningCheck.cancel()
+                await runningCheck.value
+            }
+            do {
+                let session = try await getStoreSession()
+                let preferredCountry: String? = bundle.availability == .deletedInRUAvailableUS ? "us" : nil
+                try await session.acquireFreeLicense(appID: bundle.appID, country: preferredCountry)
+
+                catalogService.recordAccountOwnership(appID: bundle.appID, status: .owned, dsid: dsid)
+                applyAccountStatusUpdates([bundle.appID: .owned])
+                extractorStatusText = "Лицензия добавлена на аккаунт! Обновляем список версий…"
+                log(.success, category: "Purchase", "Приобретена лицензия для \(bundle.appName) (ID \(bundle.appID))")
+
+                inspectApp(forceDirectDeleted: bundle.isDeletedDirect)
+            } catch {
+                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                extractorErrorText = msg
+                extractorStatusText = "Не удалось приобрести лицензию"
+                log(.error, category: "Purchase", "Ошибка покупки ID \(bundle.appID): \(msg)")
+            }
+        }
+    }
+
     // MARK: - Streaming Download & Native SINF IPA Packaging
     func startDownload(bundle: ResolvedAppBundle, versionID: String) {
         guard !isDownloading else { return }
@@ -1147,18 +1221,32 @@ final class VaultController: ObservableObject {
                 }
                 try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
                 let session = try await getStoreSession()
-                let resolvedStoreApp: StoreApp
-                let descriptor: StoreDownload
                 let expectedBundle: String? = bundle.bundleID.hasPrefix("id") ? nil : bundle.bundleID
 
+                var resolvedStoreApp: StoreApp
+                var descriptor: StoreDownload
+
                 if bundle.isDeletedDirect {
-                    let result = try await session.inspectDeleted(
-                        appID: bundle.appID,
-                        externalVersionID: versionID,
-                        expectedBundleID: expectedBundle
-                    )
-                    resolvedStoreApp = result.app
-                    descriptor = result.download
+                    do {
+                        let result = try await session.inspectDeleted(
+                            appID: bundle.appID,
+                            externalVersionID: versionID,
+                            expectedBundleID: expectedBundle
+                        )
+                        resolvedStoreApp = result.app
+                        descriptor = result.download
+                    } catch let err as StoreError where err == .licenseRequired && bundle.availability != .deletedGlobally {
+                        downloadDetailText = "Добавление бесплатной лицензии на аккаунт…"
+                        let country: String? = bundle.availability == .deletedInRUAvailableUS ? "us" : nil
+                        try await session.acquireFreeLicense(appID: bundle.appID, country: country)
+                        let result = try await session.inspectDeleted(
+                            appID: bundle.appID,
+                            externalVersionID: versionID,
+                            expectedBundleID: expectedBundle
+                        )
+                        resolvedStoreApp = result.app
+                        descriptor = result.download
+                    }
                 } else {
                     do {
                         let appObj: StoreApp
@@ -1167,8 +1255,13 @@ final class VaultController: ObservableObject {
                         } else {
                             appObj = try await session.lookup(bundle.appID)
                         }
+                        let dl = try await session.descriptor(
+                            app: appObj,
+                            externalVersionID: versionID,
+                            acquireFreeLicense: true
+                        )
                         resolvedStoreApp = appObj
-                        descriptor = try await session.descriptor(app: appObj, externalVersionID: versionID)
+                        descriptor = dl
                     } catch {
                         if let storeErr = error as? StoreError, storeErr == .unavailable || storeErr == .http(404) {
                             let result = try await session.inspectDeleted(
@@ -1226,8 +1319,9 @@ final class VaultController: ObservableObject {
                 downloadDetailText = "Проверка MD5, инжект SINF и iTunesMetadata…"
                 let stagedURL = scratch.appendingPathComponent("prepared.ipa")
                 let appCopy = resolvedStoreApp
+                let descriptorCopy = descriptor
                 let info = try await Task.detached(priority: .userInitiated) {
-                    try NativePackage.prepare(source: downloadedSource, destination: stagedURL, app: appCopy, descriptor: descriptor)
+                    try NativePackage.prepare(source: downloadedSource, destination: stagedURL, app: appCopy, descriptor: descriptorCopy)
                 }.value
 
                 try Task.checkCancellation()
@@ -1274,10 +1368,10 @@ final class VaultController: ObservableObject {
             } catch {
                 let isLicense = (error as? StoreError) == .licenseRequired
                 let msg = isLicense
-                    ? "Приложение ещё не добавлено на ваш Apple ID. Нажмите «Открыть в App Store», получите его (бесплатно) и повторите скачивание."
+                    ? "Нет лицензии на аккаунте. Нажмите «Приобрести на аккаунт» (для доступных в App Store) или используйте Apple ID, на котором приложение было куплено ранее."
                     : ((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
                 extractorErrorText = msg
-                downloadDetailText = isLicense ? "Требуется добавить в App Store" : "Ошибка загрузки"
+                downloadDetailText = isLicense ? "Нет лицензии на аккаунте" : "Ошибка загрузки"
                 log(.error, category: "IPA", msg)
             }
         }

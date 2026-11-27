@@ -112,9 +112,33 @@ def patch_store_session(sap_dir: Path) -> None:
         let placeholder = StoreApp(id: appID, bundleID: expectedBundleID ?? "", name: "App \\(appID)", price: nil)
         return try await requestDescriptorDirect(placeholder, version: externalVersionID, expectedBundleID: expectedBundleID)
     }
+    public func acquireFreeLicense(
+        appID: String,
+        country: String? = nil
+    ) async throws {
+        guard !busy else { throw SAPError.invalidState }
+        busy = true; defer { busy = false }
+        guard StoreParsing.identifier(appID) != nil else { throw StoreError.invalidApp }
+        try await resolveBag()
+        let app: StoreApp
+        if let lookedUp = try? await lookup(appID, country: country) {
+            app = lookedUp
+        } else if country == nil, let usLookedUp = try? await lookup(appID, country: "us") {
+            app = usLookedUp
+        } else {
+            app = StoreApp(id: appID, bundleID: "", name: "App \\(appID)", price: 0, catalogCountry: country)
+        }
+        guard (app.price ?? 0) == 0 else { throw StoreError.paidPurchase }
+        do {
+            try await purchaseFree(app)
+        } catch let purchaseError as StoreError where purchaseError == .http(500) || purchaseError == .invalidResponse {
+            await diagnostic("purchase-outcome=ambiguous-verifying-license")
+            _ = try await requestDescriptorDirect(app, version: "", expectedBundleID: nil)
+        }
+    }
     private func catalogCountry(_ override: String?) throws -> String {"""
 
-    patch_exact(path, old_descriptor_end, new_descriptor_end, "add inspectDeleted API")
+    patch_exact(path, old_descriptor_end, new_descriptor_end, "add inspectDeleted & acquireFreeLicense API")
 
     old_payload = """    private func payload(_ app: StoreApp, version: String, key: String) -> [String: Any] {
         ["creditDisplay": "", "guid": identity.guid, "salableAdamId": NSNumber(value: UInt64(app.id) ?? 0), "serialNumber": "0", key: version]

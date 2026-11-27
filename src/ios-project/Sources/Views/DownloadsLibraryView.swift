@@ -14,7 +14,7 @@ struct DownloadsLibraryView: View {
                                 .foregroundStyle(.secondary)
                             Text("Нет сохранённых IPA")
                                 .font(.headline)
-                            Text("Все скачанные приложения (включая FairPlay-зашифрованные удалённые сборки с инжектированным SINF) сохраняются в Documents/Downloads и видны в приложении «Файлы» → На iPhone → IPAVault.")
+                            Text("Все скачанные приложения (включая FairPlay-зашифрованные удалённые сборки с инжектированным SINF) сохраняются в Documents/Downloads и видны в приложении «Файлы» → На iPhone → IPA Dowloader.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .multilineTextAlignment(.center)
