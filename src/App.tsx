@@ -370,10 +370,10 @@ export default function App() {
               <ol className="space-y-6 divide-y divide-zinc-100">
                 <li className="pt-2 space-y-2">
                   <h3 className="text-base font-semibold text-zinc-950">
-                    01. Скачайте архив IPAVault-SideStoreAnisette.zip
+                    01. Синхронизируйте проект напрямую с GitHub (или скачайте ZIP)
                   </h3>
                   <p className="text-sm text-zinc-600 leading-relaxed">
-                    Нажмите «Скачать ZIP» в правом верхнем углу. В архиве все {IOS_PROJECT_FILES.length} файлов: <code className="text-zinc-900 bg-zinc-100 px-1.5 py-0.5 rounded">.github/workflows/build-ipa.yml</code>, <code className="text-zinc-900 bg-zinc-100 px-1.5 py-0.5 rounded">project.yml</code>, патч локального <code className="text-zinc-900 bg-zinc-100 px-1.5 py-0.5 rounded">MapleSAP</code> и исходники <code className="text-zinc-900 bg-zinc-100 px-1.5 py-0.5 rounded">Sources/</code>.
+                    Файл <code className="text-zinc-900 bg-zinc-100 px-1.5 py-0.5 rounded">.github/workflows/build-ipa.yml</code> уже лежит прямо в корне проекта — при прямой синхронизации с GitHub workflow запускается сам, автоматически находит <code className="text-zinc-900 bg-zinc-100 px-1.5 py-0.5 rounded">src/ios-project</code> и сам подтягивает свежий <code className="text-zinc-900 bg-zinc-100 px-1.5 py-0.5 rounded">AppsList.txt</code>, <code className="text-zinc-900 bg-zinc-100 px-1.5 py-0.5 rounded">MapleSyrup</code> и нативные скрипты. Также доступен архив со всеми {IOS_PROJECT_FILES.length} файлами по кнопке «Скачать ZIP».
                   </p>
                 </li>
 

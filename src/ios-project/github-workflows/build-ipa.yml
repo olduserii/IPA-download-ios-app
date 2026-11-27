@@ -3,7 +3,7 @@ name: Build IPAVault (Liquid Glass + SideStore Anisette + IPA_Downloader Lists)
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
 
 permissions:
   contents: read
@@ -17,6 +17,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Detect iOS project directory (root ZIP or direct GitHub sync)
+        id: project
+        run: |
+          if [ -f "project.yml" ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+            echo "[OK] Detected iOS project at repository root (.)"
+          elif [ -f "src/ios-project/project.yml" ]; then
+            echo "dir=src/ios-project" >> "$GITHUB_OUTPUT"
+            echo "[OK] Detected iOS project at src/ios-project"
+          else
+            echo "[ERROR] project.yml not found in . or src/ios-project"
+            exit 1
+          fi
+
       - name: Install build tools (xcodegen, cmake, go)
         run: |
           command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
@@ -28,36 +42,56 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Fetch pinned MapleSAP & native SAP scripts
+      - name: Sync latest AppsList.txt from kda2495/IPA_Downloader
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
+          mkdir -p Sources/Resources
+          if curl -fsSL "https://raw.githubusercontent.com/kda2495/IPA_Downloader/refs/heads/main/Files/AppsList.txt" -o Sources/Resources/AppsList.txt.tmp && [ -s Sources/Resources/AppsList.txt.tmp ]; then
+            mv Sources/Resources/AppsList.txt.tmp Sources/Resources/AppsList.txt
+            echo "[OK] Synced latest AppsList.txt from GitHub"
+          else
+            rm -f Sources/Resources/AppsList.txt.tmp
+            echo "[WARN] Could not fetch latest AppsList.txt; using bundled copy"
+          fi
+          wc -l Sources/Resources/AppsList.txt
+
+      - name: Fetch pinned MapleSAP & native SAP scripts
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          TARGET_DIR="$(pwd)"
           rm -rf /tmp/waffle-engine MapleSyrup scripts
           git clone https://github.com/nxtcoreee3/WaffleStore.git /tmp/waffle-engine
           cd /tmp/waffle-engine
           git checkout 921f364bb4659d5bc01b808c5bcd6d1119e4d2c5
-          cp -R MapleSyrup "$GITHUB_WORKSPACE/MapleSyrup"
-          cp -R scripts "$GITHUB_WORKSPACE/scripts"
+          cp -R MapleSyrup "$TARGET_DIR/MapleSyrup"
+          cp -R scripts "$TARGET_DIR/scripts"
           rm -rf /tmp/waffle-engine
 
       - name: Patch MapleSAP for direct Deleted Apps & 4-tier cascade
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
           python3 patches/patch_maplesap.py MapleSyrup/SAPKit/Sources/MapleSAP
 
       - name: Generate Liquid Glass AppIcon asset catalog
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
           swift patches/generate_app_icon.swift
           ls -lh Assets.xcassets/AppIcon.appiconset/AppIcon.png
 
       - name: Build native iOS arm64 libraries (libunicorn.a + libWaffleSAP.a)
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
           chmod +x scripts/*.sh
           PLATFORM_NAME=iphoneos bash scripts/ensure-native.sh
           ls -lh build/Native/libunicorn.a build/Native/libWaffleSAP.a
 
       - name: Generate Xcode project (zero external SPM deps)
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
           xcodegen generate
 
       - name: Build unsigned Release iOS app
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
           xcodebuild \
             -project IPAVault.xcodeproj \
@@ -74,6 +108,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
       - name: Package unsigned IPA
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/IPAVault.app"
           test -d "$APP_PATH"
@@ -90,6 +125,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: IPAVault-SideStoreAnisette-unsigned-ipa
-          path: IPAVault-SideStoreAnisette-unsigned.ipa
+          path: ${{ steps.project.outputs.dir }}/IPAVault-SideStoreAnisette-unsigned.ipa
           if-no-files-found: error
           retention-days: 30
