@@ -1,90 +1,25 @@
 import SwiftUI
 import UIKit
+import ImageIO
 
-// MARK: - Luminous Liquid Glass Backdrop (Bounded via GeometryReader — NEVER expands ScrollView width!)
+// MARK: - Minimalist Native iOS Canvas (Zero GPU Blur Overhead — 120fps ProMotion Ready)
 struct LiquidGlassBackground: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width
-            let h = geo.size.height
-
-            ZStack {
+        Group {
+            if colorScheme == .dark {
                 LinearGradient(
-                    colors: colorScheme == .dark
-                        ? [
-                            Color(red: 0.03, green: 0.07, blue: 0.17),
-                            Color(red: 0.05, green: 0.11, blue: 0.25),
-                            Color(red: 0.07, green: 0.06, blue: 0.20),
-                            Color(red: 0.03, green: 0.05, blue: 0.12)
-                        ]
-                        : [
-                            Color(red: 0.84, green: 0.91, blue: 0.99),
-                            Color(red: 0.92, green: 0.95, blue: 1.00),
-                            Color(red: 0.88, green: 0.90, blue: 0.99),
-                            Color(red: 0.84, green: 0.93, blue: 0.98)
-                        ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
+                    colors: [
+                        Color(red: 0.05, green: 0.05, blue: 0.07),
+                        Color.black
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
-
-                // Vibrant fluid cyan refraction wave (top-left)
-                Ellipse()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                Color(red: 0.08, green: 0.78, blue: 1.00).opacity(colorScheme == .dark ? 0.55 : 0.45),
-                                Color(red: 0.12, green: 0.45, blue: 0.98).opacity(colorScheme == .dark ? 0.22 : 0.18),
-                                Color.clear
-                            ],
-                            center: .center,
-                            startRadius: 10,
-                            endRadius: w * 0.65
-                        )
-                    )
-                    .frame(width: w * 1.15, height: w * 0.95)
-                    .position(x: w * 0.12, y: h * 0.10)
-                    .blur(radius: 36)
-
-                // Electric cobalt / violet prism bloom (right-mid)
-                Ellipse()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                Color(red: 0.46, green: 0.30, blue: 1.00).opacity(colorScheme == .dark ? 0.52 : 0.34),
-                                Color(red: 0.20, green: 0.52, blue: 1.00).opacity(colorScheme == .dark ? 0.24 : 0.16),
-                                Color.clear
-                            ],
-                            center: .center,
-                            startRadius: 10,
-                            endRadius: w * 0.68
-                        )
-                    )
-                    .frame(width: w * 1.10, height: w * 1.05)
-                    .position(x: w * 0.92, y: h * 0.44)
-                    .blur(radius: 42)
-
-                // Aqua / emerald liquid glow (bottom-left)
-                Ellipse()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                Color(red: 0.06, green: 0.84, blue: 0.78).opacity(colorScheme == .dark ? 0.42 : 0.34),
-                                Color(red: 0.14, green: 0.50, blue: 0.92).opacity(colorScheme == .dark ? 0.16 : 0.10),
-                                Color.clear
-                            ],
-                            center: .center,
-                            startRadius: 10,
-                            endRadius: w * 0.60
-                        )
-                    )
-                    .frame(width: w * 1.05, height: w * 0.90)
-                    .position(x: w * 0.18, y: h * 0.84)
-                    .blur(radius: 40)
+            } else {
+                Color(uiColor: .systemGroupedBackground)
             }
-            .frame(width: w, height: h)
-            .clipped()
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
@@ -97,10 +32,10 @@ extension View {
     }
 }
 
-// MARK: - Optical Liquid Glass Card Surface (iOS 26 .glassEffect when Xcode 26 + High-Fidelity Multi-Layer Glass on Xcode 16)
+// MARK: - Crystal-Clear Transparent Liquid Glass Card (Telegram / Apple iOS 26 Style)
 struct LiquidGlassCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
-    var cornerRadius: CGFloat = 22
+    var cornerRadius: CGFloat = 20
     var tint: Color = .clear
     var padding: CGFloat = 14
 
@@ -110,90 +45,47 @@ struct LiquidGlassCardModifier: ViewModifier {
         if #available(iOS 26.0, *) {
             content
                 .padding(padding)
-                .glassEffect(
-                    tint == .clear ? .regular : .regular.tint(tint.opacity(0.22)),
-                    in: shape
-                )
+                .glassEffect(.regular, in: shape)
         } else {
-            opticalGlassBody(content: content, shape: shape)
+            clearGlassBody(content: content, shape: shape)
         }
         #else
-        opticalGlassBody(content: content, shape: shape)
+        clearGlassBody(content: content, shape: shape)
         #endif
     }
 
     @ViewBuilder
-    private func opticalGlassBody(content: Content, shape: RoundedRectangle) -> some View {
+    private func clearGlassBody(content: Content, shape: RoundedRectangle) -> some View {
         content
             .padding(padding)
             .background {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
-
-                    if tint != .clear {
-                        shape.fill(tint.opacity(colorScheme == .dark ? 0.16 : 0.10))
-                    }
-
-                    // Internal liquid refraction gradient
                     shape.fill(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(colorScheme == .dark ? 0.22 : 0.68),
-                                Color.white.opacity(colorScheme == .dark ? 0.05 : 0.20),
-                                Color.clear,
-                                Color.cyan.opacity(colorScheme == .dark ? 0.08 : 0.06)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
+                        colorScheme == .dark
+                            ? Color.white.opacity(0.03)
+                            : Color.white.opacity(0.55)
                     )
-
-                    // Top curved glass specular lens sheen
-                    VStack(spacing: 0) {
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(colorScheme == .dark ? 0.24 : 0.55),
-                                Color.white.opacity(0.0)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                        .frame(height: 28)
-                        Spacer(minLength: 0)
-                    }
-                    .clipShape(shape)
                 }
             }
             .overlay {
-                // Crisp double-edge specular refraction rim
-                ZStack {
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(colorScheme == .dark ? 0.68 : 0.95),
-                                Color.white.opacity(colorScheme == .dark ? 0.14 : 0.35),
-                                Color.cyan.opacity(colorScheme == .dark ? 0.30 : 0.22),
-                                Color.white.opacity(colorScheme == .dark ? 0.42 : 0.78)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1.15
-                    )
-                }
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [Color.white.opacity(0.24), Color.white.opacity(0.06), Color.white.opacity(0.14)]
+                            : [Color.white.opacity(0.95), Color.black.opacity(0.06), Color.white.opacity(0.75)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.75
+                )
             }
-            .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.10),
-                radius: 14,
-                x: 0,
-                y: 7
-            )
     }
 }
 
 extension View {
     func liquidGlassCard(
-        cornerRadius: CGFloat = 22,
+        cornerRadius: CGFloat = 20,
         tint: Color = .clear,
         padding: CGFloat = 14
     ) -> some View {
@@ -201,57 +93,39 @@ extension View {
     }
 }
 
-// MARK: - Liquid Glass Capsule Badge & Filter Chip
+// MARK: - Minimalist Transparent Glass Badge & Filter Chip
 struct LiquidGlassBadge: View {
     @Environment(\.colorScheme) private var colorScheme
     let text: String
     var icon: String? = nil
-    var tint: Color = .blue
+    var tint: Color = .secondary
     var isSolid: Bool = false
 
     var body: some View {
         HStack(spacing: 4) {
             if let icon = icon {
                 Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 9, weight: .semibold))
             }
             Text(text)
-                .font(.caption2.weight(.semibold))
+                .font(.caption2.weight(.medium))
                 .lineLimit(1)
         }
         .foregroundStyle(isSolid ? Color.white : tint)
         .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.vertical, 3.5)
         .background {
-            ZStack {
-                if isSolid {
-                    Capsule().fill(tint.gradient)
-                } else {
-                    Capsule().fill(.ultraThinMaterial)
-                    Capsule().fill(tint.opacity(colorScheme == .dark ? 0.24 : 0.15))
-                }
-                Capsule().fill(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.28), Color.clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-            }
+            Capsule().fill(
+                isSolid
+                    ? tint
+                    : tint.opacity(colorScheme == .dark ? 0.14 : 0.10)
+            )
         }
         .overlay {
-            Capsule()
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(isSolid ? 0.55 : 0.42),
-                            tint.opacity(0.45)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.85
-                )
+            Capsule().strokeBorder(
+                tint.opacity(isSolid ? 0.35 : (colorScheme == .dark ? 0.28 : 0.20)),
+                lineWidth: 0.6
+            )
         }
     }
 }
@@ -277,99 +151,68 @@ struct LiquidGlassFilterChip: View {
                     .lineLimit(1)
                 if let count = count {
                     Text("\(count)")
-                        .font(.caption2.monospacedDigit().weight(.bold))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(
-                            Capsule().fill(
-                                isSelected
-                                    ? Color.white.opacity(0.26)
-                                    : Color.primary.opacity(0.10)
-                            )
-                        )
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.9) : Color.secondary)
                 }
             }
             .foregroundStyle(isSelected ? Color.white : Color.primary)
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7.5)
             .background {
-                ZStack {
-                    if isSelected {
-                        Capsule().fill(tint.gradient)
-                    } else {
+                if isSelected {
+                    Capsule().fill(Color.blue)
+                } else {
+                    ZStack {
                         Capsule().fill(.ultraThinMaterial)
+                        Capsule().fill(colorScheme == .dark ? Color.white.opacity(0.04) : Color.white.opacity(0.60))
                     }
-                    Capsule().fill(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(isSelected ? 0.36 : (colorScheme == .dark ? 0.18 : 0.55)),
-                                Color.clear
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
                 }
             }
             .overlay {
                 Capsule().strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(isSelected ? 0.72 : (colorScheme == .dark ? 0.45 : 0.85)),
-                            Color.white.opacity(isSelected ? 0.25 : 0.14)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1.0
+                    isSelected
+                        ? Color.white.opacity(0.32)
+                        : (colorScheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.08)),
+                    lineWidth: 0.75
                 )
             }
-            .shadow(color: isSelected ? tint.opacity(0.42) : Color.black.opacity(0.14), radius: 8, y: 3)
         }
         .buttonStyle(.plain)
     }
 }
 
-// MARK: - Liquid Glass Buttons
+// MARK: - Minimalist Glass Buttons
 struct LiquidGlassPrimaryButtonStyle: ButtonStyle {
     var tint: Color = .blue
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         configuration.label
             .font(.subheadline.weight(.semibold))
             .lineLimit(1)
-            .minimumScaleFactor(0.8)
+            .minimumScaleFactor(0.85)
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 12)
-            .padding(.vertical, 12)
+            .padding(.vertical, 11)
             .background {
                 ZStack {
-                    shape.fill(tint.gradient)
+                    shape.fill(tint)
                     shape.fill(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.42), Color.white.opacity(0.06), Color.clear],
+                            colors: [Color.white.opacity(0.22), Color.clear],
                             startPoint: .top,
-                            endPoint: .bottom
+                            endPoint: .center
                         )
                     )
                 }
             }
             .overlay {
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.72), Color.white.opacity(0.22)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1.1
-                )
+                shape.strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75)
             }
-            .shadow(color: tint.opacity(0.42), radius: 12, x: 0, y: 5)
-            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
-            .opacity(configuration.isPressed ? 0.90 : 1.0)
-            .animation(.spring(response: 0.25, dampingFraction: 0.75), value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.82 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
+            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
@@ -378,47 +221,34 @@ struct LiquidGlassSecondaryButtonStyle: ButtonStyle {
     var tint: Color = .primary
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         configuration.label
             .font(.subheadline.weight(.semibold))
             .lineLimit(1)
-            .minimumScaleFactor(0.8)
+            .minimumScaleFactor(0.85)
             .foregroundStyle(tint)
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 12)
-            .padding(.vertical, 12)
+            .padding(.vertical, 11)
             .background {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
-                    shape.fill(
-                        LinearGradient(
-                            colors: [Color.white.opacity(colorScheme == .dark ? 0.20 : 0.62), Color.clear],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
+                    shape.fill(colorScheme == .dark ? Color.white.opacity(0.05) : Color.white.opacity(0.65))
                 }
             }
             .overlay {
                 shape.strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(colorScheme == .dark ? 0.50 : 0.88),
-                            Color.white.opacity(0.16)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1.0
+                    colorScheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.08),
+                    lineWidth: 0.75
                 )
             }
-            .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 4)
-            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
-            .animation(.spring(response: 0.25, dampingFraction: 0.75), value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.78 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
+            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 }
 
-// MARK: - Glass Input Row
+// MARK: - Clear Glass Input Row
 struct LiquidGlassInputRow<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     let icon: String
@@ -443,41 +273,122 @@ struct LiquidGlassInputRow<Content: View>: View {
         .background {
             ZStack {
                 shape.fill(.ultraThinMaterial)
-                shape.fill(Color.white.opacity(colorScheme == .dark ? 0.06 : 0.25))
+                shape.fill(colorScheme == .dark ? Color.white.opacity(0.04) : Color.white.opacity(0.65))
             }
         }
         .overlay {
             shape.strokeBorder(
-                LinearGradient(
-                    colors: [
-                        Color.white.opacity(colorScheme == .dark ? 0.36 : 0.78),
-                        Color.white.opacity(0.12)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                lineWidth: 0.95
+                colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.08),
+                lineWidth: 0.75
             )
         }
     }
 }
 
-// MARK: - Fast In-Memory Image Cache + App Icon Squircle View
-final class AppIconMemoryCache {
-    static let shared = AppIconMemoryCache()
-    private let cache = NSCache<NSString, UIImage>()
+// MARK: - Disk + Memory ImageIO-Downsampled Icon Loader (120fps Scroll)
+final class AppIconPipeline {
+    static let shared = AppIconPipeline()
+
+    private let memCache = NSCache<NSString, UIImage>()
+    private let diskDir: URL
+    private let session: URLSession
+    private let lock = NSLock()
+    private var inFlight: [String: Task<UIImage?, Never>] = [:]
 
     private init() {
-        cache.countLimit = 400
-        cache.totalCostLimit = 64 * 1024 * 1024
+        memCache.countLimit = 500
+        memCache.totalCostLimit = 48 * 1024 * 1024
+
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        diskDir = caches.appendingPathComponent("IPAVaultIcons", isDirectory: true)
+        try? FileManager.default.createDirectory(at: diskDir, withIntermediateDirectories: true)
+
+        let config = URLSessionConfiguration.default
+        config.urlCache = nil
+        config.timeoutIntervalForRequest = 12
+        config.httpMaximumConnectionsPerHost = 6
+        session = URLSession(configuration: config)
     }
 
-    func image(for urlString: String) -> UIImage? {
-        cache.object(forKey: urlString as NSString)
+    func cachedMemoryImage(for urlString: String) -> UIImage? {
+        memCache.object(forKey: urlString as NSString)
     }
 
-    func store(_ image: UIImage, for urlString: String) {
-        cache.setObject(image, forKey: urlString as NSString)
+    private func diskFileURL(for urlString: String) -> URL {
+        var hash: UInt64 = 14695981039346656037
+        for byte in urlString.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        return diskDir.appendingPathComponent(String(hash, radix: 16) + ".img")
+    }
+
+    private static func downsample(data: Data, maxPixelSize: Int = 144) -> UIImage? {
+        let cfData = data as CFData
+        guard let source = CGImageSourceCreateWithData(cfData, nil) else {
+            return UIImage(data: data)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+            return UIImage(cgImage: cgImage)
+        }
+        return UIImage(data: data)
+    }
+
+    func load(urlString: String) async -> UIImage? {
+        if let mem = cachedMemoryImage(for: urlString) {
+            return mem
+        }
+
+        let existingTask: Task<UIImage?, Never>? = {
+            lock.lock()
+            defer { lock.unlock() }
+            return inFlight[urlString]
+        }()
+        if let existingTask = existingTask {
+            return await existingTask.value
+        }
+
+        let task = Task.detached(priority: .utility) { [weak self] () -> UIImage? in
+            guard let self = self else { return nil }
+            let fileURL = self.diskFileURL(for: urlString)
+            if let diskData = try? Data(contentsOf: fileURL),
+               let img = Self.downsample(data: diskData) {
+                self.memCache.setObject(img, forKey: urlString as NSString)
+                return img
+            }
+            guard let url = URL(string: urlString) else { return nil }
+            do {
+                let (data, response) = try await self.session.data(from: url)
+                guard let http = response as? HTTPURLResponse,
+                      (200..<300).contains(http.statusCode),
+                      let img = Self.downsample(data: data) else {
+                    return nil
+                }
+                try? data.write(to: fileURL, options: .atomic)
+                self.memCache.setObject(img, forKey: urlString as NSString)
+                return img
+            } catch {
+                return nil
+            }
+        }
+
+        lock.lock()
+        inFlight[urlString] = task
+        lock.unlock()
+
+        let result = await task.value
+
+        lock.lock()
+        inFlight.removeValue(forKey: urlString)
+        lock.unlock()
+
+        return result
     }
 }
 
@@ -486,21 +397,27 @@ struct AppIconView: View {
     let appName: String
     let appID: String
     var status: AppAvailabilityStatus = .unchecked
-    var size: CGFloat = 48
+    var size: CGFloat = 46
 
     @State private var loadedImage: UIImage?
-    @State private var attemptedURL: String?
 
     private var cornerRadius: CGFloat { size * 0.23 }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let currentImage: UIImage? = {
+            if let loaded = loadedImage { return loaded }
+            if let urlString = urlString {
+                return AppIconPipeline.shared.cachedMemoryImage(for: urlString)
+            }
+            return nil
+        }()
+
         ZStack(alignment: .bottomTrailing) {
             Group {
-                if let image = loadedImage {
+                if let image = currentImage {
                     Image(uiImage: image)
                         .resizable()
-                        .interpolation(.high)
                         .aspectRatio(contentMode: .fill)
                 } else {
                     placeholderIcon
@@ -509,34 +426,32 @@ struct AppIconView: View {
             .frame(width: size, height: size)
             .clipShape(shape)
             .overlay {
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.72), Color.white.opacity(0.16)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1.0
-                )
+                shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
             }
-            .shadow(color: Color.black.opacity(0.24), radius: 6, x: 0, y: 3)
 
             if status == .deletedGlobally || status == .deletedInRUAvailableUS {
                 Circle()
                     .fill(status == .deletedGlobally ? Color.red : Color.orange)
-                    .frame(width: max(13, size * 0.28), height: max(13, size * 0.28))
+                    .frame(width: 12, height: 12)
                     .overlay {
-                        Image(systemName: status == .deletedGlobally ? "archivebox.fill" : "globe")
-                            .font(.system(size: max(7, size * 0.14), weight: .bold))
-                            .foregroundStyle(.white)
+                        Circle().strokeBorder(Color(uiColor: .systemBackground), lineWidth: 1.5)
                     }
-                    .overlay {
-                        Circle().strokeBorder(Color.white.opacity(0.9), lineWidth: 1.2)
-                    }
-                    .offset(x: 3, y: 3)
+                    .offset(x: 2, y: 2)
             }
         }
         .task(id: urlString) {
-            await loadIfNeeded()
+            guard let urlString = urlString, !urlString.isEmpty else {
+                loadedImage = nil
+                return
+            }
+            if let cached = AppIconPipeline.shared.cachedMemoryImage(for: urlString) {
+                loadedImage = cached
+                return
+            }
+            let image = await AppIconPipeline.shared.load(urlString: urlString)
+            if !Task.isCancelled, self.urlString == urlString {
+                loadedImage = image
+            }
         }
     }
 
@@ -548,51 +463,15 @@ struct AppIconView: View {
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
-            LinearGradient(
-                colors: [Color.white.opacity(0.40), Color.clear],
-                startPoint: .top,
-                endPoint: .center
-            )
             if let symbol = style.symbol {
                 Image(systemName: symbol)
-                    .font(.system(size: size * 0.42, weight: .semibold))
+                    .font(.system(size: size * 0.40, weight: .semibold))
                     .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
             } else {
                 Text(style.monogram)
                     .font(.system(size: size * 0.36, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
             }
-        }
-    }
-
-    private func loadIfNeeded() async {
-        guard let urlString = urlString, !urlString.isEmpty else {
-            loadedImage = nil
-            return
-        }
-        if let cached = AppIconMemoryCache.shared.image(for: urlString) {
-            loadedImage = cached
-            return
-        }
-        if attemptedURL == urlString { return }
-        attemptedURL = urlString
-        guard let url = URL(string: urlString) else { return }
-        do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  let image = UIImage(data: data) else {
-                return
-            }
-            AppIconMemoryCache.shared.store(image, for: urlString)
-            await MainActor.run {
-                if self.urlString == urlString {
-                    self.loadedImage = image
-                }
-            }
-        } catch {
-            // Keep rich monogram placeholder
         }
     }
 
@@ -617,33 +496,29 @@ struct AppIconView: View {
         }
 
         if lower.contains("сбер") {
-            return FallbackVisual(colors: [Color(red: 0.10, green: 0.72, blue: 0.36), Color(red: 0.04, green: 0.45, blue: 0.28)], symbol: "building.columns.fill", monogram: monogram)
+            return FallbackVisual(colors: [Color(red: 0.12, green: 0.66, blue: 0.34), Color(red: 0.06, green: 0.48, blue: 0.28)], symbol: "building.columns.fill", monogram: monogram)
         }
-        if lower.contains("т-банк") || lower.contains("тинькофф") || lower.contains("т-инвест") || lower.contains("т-бизнес") {
-            return FallbackVisual(colors: [Color(red: 0.99, green: 0.82, blue: 0.16), Color(red: 0.86, green: 0.58, blue: 0.06)], symbol: "creditcard.fill", monogram: monogram)
+        if lower.contains("т-банк") || lower.contains("тинькофф") {
+            return FallbackVisual(colors: [Color(red: 0.96, green: 0.78, blue: 0.14), Color(red: 0.84, green: 0.60, blue: 0.08)], symbol: "creditcard.fill", monogram: monogram)
         }
         if lower.contains("альфа") {
-            return FallbackVisual(colors: [Color(red: 0.94, green: 0.18, blue: 0.18), Color(red: 0.64, green: 0.08, blue: 0.14)], symbol: "banknote.fill", monogram: monogram)
+            return FallbackVisual(colors: [Color(red: 0.88, green: 0.18, blue: 0.18), Color(red: 0.66, green: 0.10, blue: 0.14)], symbol: "banknote.fill", monogram: monogram)
         }
-        if lower.contains("втб") || lower.contains("газпром") || lower.contains("открытие") || lower.contains("псб") || lower.contains("банк") {
-            return FallbackVisual(colors: [Color(red: 0.12, green: 0.48, blue: 0.96), Color(red: 0.08, green: 0.24, blue: 0.70)], symbol: "building.columns.fill", monogram: monogram)
+        if lower.contains("втб") || lower.contains("газпром") || lower.contains("совком") || lower.contains("банк") {
+            return FallbackVisual(colors: [Color(red: 0.14, green: 0.44, blue: 0.88), Color(red: 0.09, green: 0.28, blue: 0.68)], symbol: "building.columns.fill", monogram: monogram)
         }
-        if lower.contains("яндекс") {
-            return FallbackVisual(colors: [Color(red: 0.96, green: 0.24, blue: 0.20), Color(red: 0.98, green: 0.64, blue: 0.12)], symbol: nil, monogram: "Я")
+        if lower.contains("авито") || lower.contains("au.ru") {
+            return FallbackVisual(colors: [Color(red: 0.16, green: 0.62, blue: 0.96), Color(red: 0.12, green: 0.44, blue: 0.82)], symbol: "bag.fill", monogram: monogram)
         }
-        if lower.contains("vpn") || lower.contains("amnezia") || lower.contains("wireguard") || lower.contains("adguard") {
-            return FallbackVisual(colors: [Color(red: 0.14, green: 0.76, blue: 0.84), Color(red: 0.12, green: 0.38, blue: 0.76)], symbol: "shield.lefthalf.filled", monogram: monogram)
-        }
-        if lower.contains("2гис") || lower.contains("карт") || lower.contains("навигатор") {
-            return FallbackVisual(colors: [Color(red: 0.24, green: 0.76, blue: 0.34), Color(red: 0.10, green: 0.52, blue: 0.64)], symbol: "map.fill", monogram: monogram)
+        if lower.contains("макс") || lower.contains("max") {
+            return FallbackVisual(colors: [Color(red: 0.38, green: 0.34, blue: 0.92), Color(red: 0.24, green: 0.22, blue: 0.72)], symbol: "message.fill", monogram: monogram)
         }
 
         let palettes: [[Color]] = [
-            [Color(red: 0.20, green: 0.54, blue: 0.98), Color(red: 0.36, green: 0.30, blue: 0.92)],
-            [Color(red: 0.14, green: 0.74, blue: 0.84), Color(red: 0.12, green: 0.46, blue: 0.84)],
-            [Color(red: 0.58, green: 0.34, blue: 0.98), Color(red: 0.84, green: 0.26, blue: 0.64)],
-            [Color(red: 0.95, green: 0.48, blue: 0.22), Color(red: 0.86, green: 0.22, blue: 0.44)],
-            [Color(red: 0.16, green: 0.70, blue: 0.56), Color(red: 0.10, green: 0.44, blue: 0.60)]
+            [Color(white: 0.28), Color(white: 0.18)],
+            [Color(red: 0.18, green: 0.46, blue: 0.84), Color(red: 0.14, green: 0.32, blue: 0.66)],
+            [Color(red: 0.20, green: 0.56, blue: 0.58), Color(red: 0.14, green: 0.40, blue: 0.46)],
+            [Color(red: 0.36, green: 0.36, blue: 0.48), Color(red: 0.24, green: 0.24, blue: 0.34)]
         ]
         let hash = abs(appID.hashValue)
         return FallbackVisual(colors: palettes[hash % palettes.count], symbol: nil, monogram: monogram)
@@ -664,10 +539,10 @@ extension AppAvailabilityStatus {
 
     var badgeIcon: String {
         switch self {
-        case .unchecked: return "questionmark.circle"
+        case .unchecked: return "circle"
         case .checking: return "arrow.triangle.2.circlepath"
         case .availableRU: return "checkmark.circle.fill"
-        case .deletedInRUAvailableUS: return "globe.europe.africa.fill"
+        case .deletedInRUAvailableUS: return "globe"
         case .deletedGlobally: return "archivebox.fill"
         }
     }

@@ -149,7 +149,7 @@ struct AccountAnisetteView: View {
                 Spacer()
                 LiquidGlassBadge(
                     text: controller.useSideStoreAnisette ? "Anisette + SAP" : "Только SAP",
-                    tint: controller.useSideStoreAnisette ? .cyan : .gray
+                    tint: controller.useSideStoreAnisette ? .blue : .secondary
                 )
             }
 
@@ -190,7 +190,7 @@ struct AccountAnisetteView: View {
                         Text("Тест сервера")
                     }
                 }
-                .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: .teal))
+                .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: .blue))
                 .disabled(controller.isTestingAnisette)
 
                 Button {
@@ -205,7 +205,7 @@ struct AccountAnisetteView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .liquidGlassCard(cornerRadius: 22, tint: .teal, padding: 14)
+        .liquidGlassCard(cornerRadius: 20, padding: 14)
     }
 
     // MARK: - Redacted Diagnostic Logs Card

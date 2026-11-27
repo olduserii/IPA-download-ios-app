@@ -76,10 +76,9 @@ struct CatalogSearchView: View {
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                                    Image(systemName: "arrow.down.circle.fill")
-                                        .font(.title2)
-                                        .symbolRenderingMode(.hierarchical)
-                                        .foregroundStyle(.cyan)
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
                                 }
                                 .contentShape(Rectangle())
                             }
@@ -132,7 +131,6 @@ struct CatalogSearchView: View {
 
                     LiquidGlassFilterChip(
                         title: "Россия (RU)",
-                        tint: .blue,
                         isSelected: controller.searchCountry == "ru"
                     ) {
                         controller.searchCountry = "ru"
@@ -141,7 +139,6 @@ struct CatalogSearchView: View {
 
                     LiquidGlassFilterChip(
                         title: "США (US)",
-                        tint: .indigo,
                         isSelected: controller.searchCountry == "us"
                     ) {
                         controller.searchCountry = "us"
@@ -150,6 +147,6 @@ struct CatalogSearchView: View {
                 }
             }
         }
-        .liquidGlassCard(cornerRadius: 22, tint: .blue, padding: 12)
+        .liquidGlassCard(cornerRadius: 20, padding: 12)
     }
 }

@@ -3,7 +3,6 @@ import SwiftUI
 import MapleSAP
 
 enum CuratedListSource: String, CaseIterable, Identifiable {
-    case ruTop = "RU Топ"
     case popular = "Все .txt"
     case custom = "Свой .txt"
     case byIOS = "По iOS"
@@ -72,7 +71,6 @@ final class VaultController: ObservableObject {
     @Published var selectedTab: Int = 0
 
     // MARK: - Popular & .txt Lists (IPA_Downloader compatible)
-    @Published var ruTopApps: [CuratedAppEntry] = []
     @Published var popularApps: [CuratedAppEntry] = []
     @Published var customApps: [CuratedAppEntry] = []
     @Published var customListRawText: String = ""
@@ -160,24 +158,24 @@ final class VaultController: ObservableObject {
         guard !didBootstrap else { return }
         didBootstrap = true
         downloads = DownloadRecord.loadAll()
-        ruTopApps = catalogService.loadRUTopList()
         popularApps = catalogService.loadBundledOrCachedPopularList()
         customListRawText = catalogService.loadCustomListRawText()
         customApps = catalogService.loadCustomList()
         restoreSavedAccount()
 
-        log(.info, category: "List", "Загружено: RU Топ \(ruTopApps.count), AppsList.txt \(popularApps.count), свой .txt \(customApps.count)")
+        log(.info, category: "List", "Загружено: AppsList.txt \(popularApps.count), свой .txt \(customApps.count)")
 
         Task {
             await refreshAnisetteServers()
         }
 
-        // Automatically check RU Top 20 + custom .txt + top 60 AppsList immediately
-        let initialUnchecked = (ruTopApps + customApps + Array(popularApps.prefix(60)))
-            .filter { $0.status == .unchecked }
-            .map(\.id)
+        // Automatically check the 20 freshest RU Top IDs first, then custom .txt + top 60 of AppsList
+        let topIDs = AppCatalogService.ruTopDefinitions.map(\.id)
+        let uncheckedMap = Dictionary((popularApps + customApps).map { ($0.id, $0.status) }, uniquingKeysWith: { first, _ in first })
+        let initialCandidates = topIDs + customApps.map(\.id) + popularApps.prefix(60).map(\.id)
+        let initialUnchecked = initialCandidates.filter { (uncheckedMap[$0] ?? .unchecked) == .unchecked }
         if !initialUnchecked.isEmpty {
-            checkAvailability(appIDs: initialUnchecked, label: "Проверка RU Топ и популярных")
+            checkAvailability(appIDs: initialUnchecked, label: "Проверка Топ RU и списка")
         }
     }
 
@@ -257,8 +255,6 @@ final class VaultController: ObservableObject {
     func checkAvailabilityForSource(_ source: CuratedListSource, onlyUnchecked: Bool = false) {
         let items: [CuratedAppEntry]
         switch source {
-        case .ruTop:
-            items = ruTopApps
         case .popular:
             items = popularApps
         case .custom:
@@ -317,52 +313,57 @@ final class VaultController: ObservableObject {
     }
 
     private func markChecking(ids: Set<String>) {
-        for idx in ruTopApps.indices where ids.contains(ruTopApps[idx].id) {
-            if ruTopApps[idx].status == .unchecked {
-                ruTopApps[idx].status = .checking
+        var updatedPopular = popularApps
+        var popularChanged = false
+        for idx in updatedPopular.indices where ids.contains(updatedPopular[idx].id) {
+            if updatedPopular[idx].status == .unchecked {
+                updatedPopular[idx].status = .checking
+                popularChanged = true
             }
         }
-        for idx in popularApps.indices where ids.contains(popularApps[idx].id) {
-            if popularApps[idx].status == .unchecked {
-                popularApps[idx].status = .checking
+        if popularChanged { popularApps = updatedPopular }
+
+        var updatedCustom = customApps
+        var customChanged = false
+        for idx in updatedCustom.indices where ids.contains(updatedCustom[idx].id) {
+            if updatedCustom[idx].status == .unchecked {
+                updatedCustom[idx].status = .checking
+                customChanged = true
             }
         }
-        for idx in customApps.indices where ids.contains(customApps[idx].id) {
-            if customApps[idx].status == .unchecked {
-                customApps[idx].status = .checking
-            }
-        }
+        if customChanged { customApps = updatedCustom }
     }
 
     private func applyMetadataUpdates(_ updates: [String: CachedAppMetadata]) {
         guard !updates.isEmpty else { return }
-        for idx in ruTopApps.indices {
-            if let meta = updates[ruTopApps[idx].id] {
-                ruTopApps[idx].status = meta.status
-                if let icon = meta.iconURL { ruTopApps[idx].iconURL = icon }
-                if let bundle = meta.bundleID { ruTopApps[idx].bundleID = bundle }
-                if let artist = meta.artistName { ruTopApps[idx].artistName = artist }
-                if let ver = meta.storeVersion { ruTopApps[idx].storeVersion = ver }
+
+        var updatedPopular = popularApps
+        var popularChanged = false
+        for idx in updatedPopular.indices {
+            if let meta = updates[updatedPopular[idx].id] {
+                updatedPopular[idx].status = meta.status
+                if let icon = meta.iconURL { updatedPopular[idx].iconURL = icon }
+                if let bundle = meta.bundleID { updatedPopular[idx].bundleID = bundle }
+                if let artist = meta.artistName { updatedPopular[idx].artistName = artist }
+                if let ver = meta.storeVersion { updatedPopular[idx].storeVersion = ver }
+                popularChanged = true
             }
         }
-        for idx in popularApps.indices {
-            if let meta = updates[popularApps[idx].id] {
-                popularApps[idx].status = meta.status
-                if let icon = meta.iconURL { popularApps[idx].iconURL = icon }
-                if let bundle = meta.bundleID { popularApps[idx].bundleID = bundle }
-                if let artist = meta.artistName { popularApps[idx].artistName = artist }
-                if let ver = meta.storeVersion { popularApps[idx].storeVersion = ver }
+        if popularChanged { popularApps = updatedPopular }
+
+        var updatedCustom = customApps
+        var customChanged = false
+        for idx in updatedCustom.indices {
+            if let meta = updates[updatedCustom[idx].id] {
+                updatedCustom[idx].status = meta.status
+                if let icon = meta.iconURL { updatedCustom[idx].iconURL = icon }
+                if let bundle = meta.bundleID { updatedCustom[idx].bundleID = bundle }
+                if let artist = meta.artistName { updatedCustom[idx].artistName = artist }
+                if let ver = meta.storeVersion { updatedCustom[idx].storeVersion = ver }
+                customChanged = true
             }
         }
-        for idx in customApps.indices {
-            if let meta = updates[customApps[idx].id] {
-                customApps[idx].status = meta.status
-                if let icon = meta.iconURL { customApps[idx].iconURL = icon }
-                if let bundle = meta.bundleID { customApps[idx].bundleID = bundle }
-                if let artist = meta.artistName { customApps[idx].artistName = artist }
-                if let ver = meta.storeVersion { customApps[idx].storeVersion = ver }
-            }
-        }
+        if customChanged { customApps = updatedCustom }
     }
 
     func openCuratedApp(_ entry: CuratedAppEntry, externalVersionID: String = "") {

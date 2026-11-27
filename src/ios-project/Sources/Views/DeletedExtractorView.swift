@@ -151,7 +151,7 @@ struct DeletedExtractorView: View {
                 } label: {
                     Label("Статус ID", systemImage: "checkmark.shield")
                 }
-                .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .cyan))
+                .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .primary))
                 .disabled(controller.appInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
@@ -187,17 +187,17 @@ struct DeletedExtractorView: View {
             HStack {
                 Label("Загрузка IPA", systemImage: "arrow.down.circle.fill")
                     .font(.headline)
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(.blue)
                 Spacer()
                 Text("\(Int(controller.downloadProgress * 100))%")
                     .font(.headline.monospacedDigit())
-                    .foregroundStyle(.cyan)
+                    .foregroundStyle(.blue)
             }
             Text(controller.activeDownloadTitle)
                 .font(.subheadline.weight(.medium))
                 .lineLimit(2)
             ProgressView(value: controller.downloadProgress)
-                .tint(.cyan)
+                .tint(.blue)
             HStack {
                 Text(controller.downloadDetailText)
                     .font(.caption)
@@ -209,7 +209,7 @@ struct DeletedExtractorView: View {
                 .font(.caption.weight(.semibold))
             }
         }
-        .liquidGlassCard(cornerRadius: 22, tint: .cyan, padding: 14)
+        .liquidGlassCard(cornerRadius: 20, padding: 14)
     }
 
     private func lastCompletedCard(_ completed: DownloadRecord) -> some View {
@@ -295,15 +295,11 @@ struct DeletedExtractorView: View {
                         .foregroundStyle(.secondary)
                     Text("\(bundle.versions.count)")
                         .font(.subheadline.monospacedDigit().weight(.bold))
-                        .foregroundStyle(.cyan)
+                        .foregroundStyle(.blue)
                 }
             }
         }
-        .liquidGlassCard(
-            cornerRadius: 22,
-            tint: bundle.isDeletedDirect ? .red : .blue,
-            padding: 14
-        )
+        .liquidGlassCard(cornerRadius: 20, padding: 14)
     }
 
     private func versionsListCard(_ bundle: ResolvedAppBundle) -> some View {
@@ -333,7 +329,7 @@ struct DeletedExtractorView: View {
                             if versionID == bundle.latestDownload.externalVersionID {
                                 Text("Последняя доступная сборка")
                                     .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.cyan)
+                                    .foregroundStyle(.blue)
                             }
                         }
                         Spacer()

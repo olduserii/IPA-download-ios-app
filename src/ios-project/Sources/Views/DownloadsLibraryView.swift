@@ -10,8 +10,8 @@ struct DownloadsLibraryView: View {
                     if controller.downloads.isEmpty {
                         VStack(spacing: 12) {
                             Image(systemName: "doc.zipper")
-                                .font(.system(size: 38))
-                                .foregroundStyle(.cyan)
+                                .font(.system(size: 36))
+                                .foregroundStyle(.secondary)
                             Text("Нет сохранённых IPA")
                                 .font(.headline)
                             Text("Все скачанные приложения (включая FairPlay-зашифрованные удалённые сборки с инжектированным SINF) сохраняются в Documents/Downloads и видны в приложении «Файлы» → На iPhone → IPAVault.")
@@ -20,7 +20,7 @@ struct DownloadsLibraryView: View {
                                 .multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity)
-                        .liquidGlassCard(cornerRadius: 22, tint: .cyan, padding: 24)
+                        .liquidGlassCard(cornerRadius: 20, padding: 24)
                     } else {
                         ForEach(controller.downloads) { record in
                             downloadCard(record)

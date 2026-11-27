@@ -5,31 +5,39 @@ final class AppCatalogService {
         string: "https://raw.githubusercontent.com/kda2495/IPA_Downloader/refs/heads/main/Files/AppsList.txt"
     )!
 
-    /// 20 основных RU-приложений и банков (все ID сверены с AppsList.txt)
+    /// 20 самых свежих/актуальных RU-приложений и банков (новейшие удалённые ID + основные сервисы из AppsList.txt)
     static let ruTopDefinitions: [(id: String, name: String)] = [
-        ("492224193", "СберБанк Онлайн (Оригинал)"),
-        ("455652438", "Тинькофф / Т-Банк (Оригинал)"),
-        ("353127685", "Альфа-Банк (Оригинал)"),
-        ("1621707689", "ВТБ (Прайм баланс Юником)"),
-        ("6482298042", "Газпромбанк (Спутник)"),
-        ("1208055056", "Совкомбанк (Оригинал)"),
-        ("1184367593", "МТС Банк"),
-        ("1574648369", "СБПэй"),
+        ("6769745089", "СберБанк Онлайн (Семейный Онлайн)"),
+        ("6749261529", "СберБанк Онлайн (Финансы Онлайн)"),
+        ("6785551921", "Т-Банк (8PRO)"),
+        ("6778332772", "Т-Банк (Air Pilot Log)"),
+        ("6774584229", "Альфа-Банк (Апгрейд)"),
+        ("6764576497", "Альфа-Банк (Холдер)"),
+        ("6755773033", "ВТБ (Алтай)"),
+        ("6749962031", "ВТБ (Сириус)"),
+        ("6756115455", "Газпромбанк (GiftMate)"),
+        ("6803087901", "Совкомбанк (SCB Notes)"),
+        ("6786287240", "Авито (Anero)"),
+        ("1467701468", "Авито (Аукцион Au.ru)"),
+        ("6760170997", "Au.ru (Барахолка 24)"),
+        ("6739530834", "Макс (Max)"),
         ("481627348", "2ГИС"),
-        ("417281773", "Авито"),
         ("564177498", "ВКонтакте (VK)"),
         ("686449807", "Telegram"),
-        ("310633997", "WhatsApp"),
         ("407804998", "Ozon (Озон)"),
         ("597880187", "Wildberries"),
-        ("1367959794", "Госуслуги"),
-        ("472650686", "Яндекс Go"),
-        ("313877526", "Яндекс Карты"),
-        ("520797969", "Яндекс Музыка"),
-        ("477718890", "Кинопоиск")
+        ("1367959794", "Госуслуги")
     ]
 
     static let ruTopIDSet: Set<String> = Set(ruTopDefinitions.map(\.id))
+
+    static let ruTopOrder: [String: Int] = {
+        var map: [String: Int] = [:]
+        for (idx, item) in ruTopDefinitions.enumerated() {
+            map[item.id] = idx
+        }
+        return map
+    }()
 
     private let session: URLSession
     private let fm = FileManager.default
@@ -58,12 +66,7 @@ final class AppCatalogService {
         documentsDir.appendingPathComponent("app_status_cache.json")
     }
 
-    // MARK: - RU Top 20 + Popular & Custom .txt List Loading
-    func loadRUTopList() -> [CuratedAppEntry] {
-        let base = Self.ruTopDefinitions.map { CuratedAppEntry(id: $0.id, name: $0.name) }
-        return applyCachedMetadata(to: base)
-    }
-
+    // MARK: - Popular & Custom .txt List Loading
     func loadBundledOrCachedPopularList() -> [CuratedAppEntry] {
         if let cached = try? String(contentsOf: cachedPopularListURL, encoding: .utf8) {
             let parsed = AppsListParser.parse(cached)
@@ -78,7 +81,8 @@ final class AppCatalogService {
                 return applyCachedMetadata(to: parsed)
             }
         }
-        return loadRUTopList()
+        let fallback = Self.ruTopDefinitions.map { CuratedAppEntry(id: $0.id, name: $0.name) }
+        return applyCachedMetadata(to: fallback)
     }
 
     func syncPopularListFromGitHub() async throws -> [CuratedAppEntry] {
@@ -337,11 +341,13 @@ final class AppCatalogService {
     # Название: AppID
     # Или с привязкой версий к iOS:
     # Название: AppID | 15-16=ExternalVersionID | 17=ExternalVersionID
-    СберБанк Онлайн (Оригинал): 492224193
-    Тинькофф / Т-Банк (Оригинал): 455652438
-    Альфа-Банк (Оригинал): 353127685
-    ВТБ (Прайм баланс Юником): 1621707689
-    2ГИС: 481627348
-    Google: 284815942
+    СберБанк Онлайн (Семейный Онлайн): 6769745089
+    СберБанк Онлайн (Финансы Онлайн): 6749261529
+    Т-Банк (8PRO): 6785551921
+    Альфа-Банк (Апгрейд): 6774584229
+    ВТБ (Алтай): 6755773033
+    Авито (Anero): 6786287240
+    Авито (Аукцион Au.ru): 1467701468
+    Макс (Max): 6739530834
     """
 }
