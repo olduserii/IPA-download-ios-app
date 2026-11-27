@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-Patches MapleSAP (StoreModels.swift and StoreSession.swift) to support direct
-lookup and extraction of deleted/delisted App Store apps by numeric adamId,
-omitting externalVersionId during version discovery and executing the full
-4-tier Apple Store download cascade.
+Patches MapleSAP (StoreModels.swift and StoreSession.swift) to support:
+1. Direct lookup & extraction of deleted/delisted App Store apps by numeric adamId
+   with the 4-tier Apple Store download cascade and 2042 AuthTokenResumeFreeBuy retry.
+2. Fast, ipatool-compatible free-license acquisition (MZFinance buyProduct) with
+   STDQ -> GAME fallback, 5002 / HTTP 500 already-owned tolerance, and 2042 retry.
 """
 
 from pathlib import Path
@@ -114,14 +115,17 @@ def patch_store_session(sap_dir: Path) -> None:
     }
     public func acquireFreeLicense(
         appID: String,
-        country: String? = nil
+        country: String? = nil,
+        skipLookup: Bool = false
     ) async throws {
         guard !busy else { throw SAPError.invalidState }
         busy = true; defer { busy = false }
         guard StoreParsing.identifier(appID) != nil else { throw StoreError.invalidApp }
         try await resolveBag()
         let app: StoreApp
-        if let lookedUp = try? await lookup(appID, country: country) {
+        if skipLookup {
+            app = StoreApp(id: appID, bundleID: "", name: "App \\(appID)", price: 0, catalogCountry: country)
+        } else if let lookedUp = try? await lookup(appID, country: country) {
             app = lookedUp
         } else if country == nil, let usLookedUp = try? await lookup(appID, country: "us") {
             app = usLookedUp
@@ -130,15 +134,95 @@ def patch_store_session(sap_dir: Path) -> None:
         }
         guard (app.price ?? 0) == 0 else { throw StoreError.paidPurchase }
         do {
-            try await purchaseFree(app)
+            try await directBuyProduct(app)
         } catch let purchaseError as StoreError where purchaseError == .http(500) || purchaseError == .invalidResponse {
             await diagnostic("purchase-outcome=ambiguous-verifying-license")
             _ = try await requestDescriptorDirect(app, version: "", expectedBundleID: nil)
         }
     }
+    private func directBuyProduct(_ app: StoreApp) async throws {
+        let prefix = account.pod.map { $0.isEmpty ? "" : "p\\($0)-" } ?? ""
+        let purchaseURL = URL(string: "https://\\(prefix)buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/buyProduct")!
+        let accountCountry = try? Storefront.country(account.storefront)
+        let regional = app.catalogCountry.map { $0 != accountCountry } ?? false
+        let purchaseAgent = regional
+            ? "Configurator/2.20 (Macintosh; OS X 26.5.1; 25F80) AppleWebKit/1624.2.5.11.4"
+            : SAPProtocol.userAgent
+
+        func makeBody(pricing: String, authedForBuy: Bool) -> [String: Any] {
+            var body: [String: Any] = [
+                "appExtVrsId": "0",
+                "hasAskedToFulfillPreorder": "true",
+                "buyWithoutAuthorization": "true",
+                "hasDoneAgeCheck": "true",
+                "guid": identity.guid,
+                "price": "0",
+                "pricingParameters": pricing,
+                "productType": "C"
+            ]
+            if regional {
+                body["salableAdamId"] = app.id
+            } else {
+                body["salableAdamId"] = NSNumber(value: UInt64(app.id) ?? 0)
+                body["needDiv"] = "0"
+                body["origPage"] = "Software-\\(app.id)"
+                body["origPageLocation"] = "Buy"
+            }
+            if authedForBuy {
+                body["hasBeenAuthedForBuy"] = "true"
+            }
+            return body
+        }
+
+        for pricing in ["STDQ", "GAME"] {
+            var authedForBuy = false
+            for round in 0..<2 {
+                await progress(.purchase)
+                await diagnostic("purchase-route=MZFinance-direct; pricing=\\(pricing); round=\\(round + 1)")
+                let result: [String: Any]
+                do {
+                    result = try await post(
+                        purchaseURL,
+                        body: makeBody(pricing: pricing, authedForBuy: authedForBuy),
+                        token: true,
+                        retry: false,
+                        guidQuery: false,
+                        userAgent: purchaseAgent
+                    )
+                } catch let err as StoreError where err == .http(500) {
+                    await diagnostic("purchase-outcome=http500-already-owned")
+                    return
+                }
+
+                let failureCode = StoreParsing.identifier(result["failureType"]) ?? ""
+                if failureCode == "5002" {
+                    await diagnostic("purchase-outcome=already-owned")
+                    return
+                }
+                if failureCode == "2059", pricing == "STDQ" {
+                    await diagnostic("purchase-recovery=2059-STDQ-to-GAME")
+                    break
+                }
+                // Apple 2042 AuthTokenResumeFreeBuy confirmation retry (ipatool-cpp parity)
+                if failureCode == "2042", !authedForBuy {
+                    await diagnostic("purchase-recovery=2042-hasBeenAuthedForBuy")
+                    authedForBuy = true
+                    continue
+                }
+                try StoreParsing.failure(result)
+                guard result["jingleDocType"] as? String == "purchaseSuccess",
+                      StoreParsing.identifier(result["status"]) == "0" else {
+                    throw StoreError.licenseRequired
+                }
+                await diagnostic("purchase-outcome=confirmed")
+                return
+            }
+        }
+        throw StoreError.invalidResponse
+    }
     private func catalogCountry(_ override: String?) throws -> String {"""
 
-    patch_exact(path, old_descriptor_end, new_descriptor_end, "add inspectDeleted & acquireFreeLicense API")
+    patch_exact(path, old_descriptor_end, new_descriptor_end, "add inspectDeleted & ipatool-parity acquireFreeLicense")
 
     old_payload = """    private func payload(_ app: StoreApp, version: String, key: String) -> [String: Any] {
         ["creditDisplay": "", "guid": identity.guid, "salableAdamId": NSNumber(value: UInt64(app.id) ?? 0), "serialNumber": "0", key: version]
@@ -193,7 +277,7 @@ def patch_store_session(sap_dir: Path) -> None:
         }
 
         // 2. Pod volumeStoreDownloadProduct (cookie session, then X-Token)
-        let prefix = account.pod.map { "p\\($0)-" } ?? ""
+        let prefix = account.pod.map { $0.isEmpty ? "" : "p\\($0)-" } ?? ""
         let legacy = URL(string: "https://\\(prefix)buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/volumeStoreDownloadProduct")!
         for useToken in [false, true] {
             do {
@@ -259,7 +343,12 @@ def patch_store_session(sap_dir: Path) -> None:
         body["kbsync"] = blob.base64EncodedString()
         body["serialNumber"] = (Data([0x54, 0xc8, 0xb0, 0xa9, 0x88]) + identity.hardwareID.dropFirst(2)).base64EncodedString()
         await progress(.ent)
-        let root = try await post(url, body: body, token: true, ent: true)
+        var root = try await post(url, body: body, token: true, ent: true)
+        if StoreParsing.identifier(root["failureType"]) == "2042" {
+            await diagnostic("recovery=ent-2042-hasBeenAuthedForBuy")
+            body["hasBeenAuthedForBuy"] = "true"
+            root = try await post(url, body: body, token: true, ent: true)
+        }
         return try StoreParsing.downloadDirect(root, appID: app.id, requestedVersion: version, expectedBundleID: expectedBundleID, email: account.email)
     }
 
@@ -271,7 +360,7 @@ def patch_store_session(sap_dir: Path) -> None:
         return body
     }"""
 
-    patch_exact(path, old_payload, new_payload, "add 4-tier deleted-app cascade and optional version payload")
+    patch_exact(path, old_payload, new_payload, "add 4-tier deleted-app cascade, 2042 recovery & optional version payload")
 
 
 def main() -> None:
@@ -282,7 +371,7 @@ def main() -> None:
         raise SystemExit(f"[ERROR] StoreSession.swift not found under {sap_dir}")
     patch_store_models(sap_dir)
     patch_store_session(sap_dir)
-    print("[SUCCESS] MapleSAP patched cleanly for direct Deleted Apps support.")
+    print("[SUCCESS] MapleSAP patched cleanly for Deleted Apps & fast ipatool-parity purchase.")
 
 
 if __name__ == "__main__":

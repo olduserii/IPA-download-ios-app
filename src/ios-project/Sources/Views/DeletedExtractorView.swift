@@ -103,6 +103,8 @@ struct DeletedExtractorView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
+                            .padding(6)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -119,6 +121,8 @@ struct DeletedExtractorView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
+                            .padding(6)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -177,6 +181,15 @@ struct DeletedExtractorView: View {
                     .font(.caption)
                     .foregroundStyle(.red)
             }
+            if controller.sessionNeedsRefreshForPurchase {
+                Button {
+                    controller.prepareReLoginForPurchase()
+                } label: {
+                    Label("Обновить вход для покупки", systemImage: "arrow.clockwise.circle.fill")
+                }
+                .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: .orange))
+                .padding(.top, 2)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .liquidGlassCard(
@@ -211,6 +224,9 @@ struct DeletedExtractorView: View {
                     controller.cancelDownload()
                 }
                 .font(.caption.weight(.semibold))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
             }
         }
         .liquidGlassCard(cornerRadius: 20, padding: 14)
@@ -439,13 +455,8 @@ struct DeletedExtractorView: View {
                                 controller.startDownload(bundle: bundle, versionID: entry.externalVersionID)
                             } label: {
                                 Label("Скачать", systemImage: "arrow.down.circle.fill")
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(Capsule().fill(Color.blue))
-                                    .foregroundStyle(.white)
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(LiquidGlassCapsuleButtonStyle(tint: .blue))
                             .disabled(controller.isDownloading)
                         }
                         .padding(.horizontal, 12)

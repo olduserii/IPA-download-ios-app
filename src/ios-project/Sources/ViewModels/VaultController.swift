@@ -12,16 +12,17 @@ enum CuratedListSource: String, CaseIterable, Identifiable {
 
 @MainActor
 final class PreparedAppleLoginSession {
-    let email: String
+    var email: String
     let identity: MachineIdentity
     let loginTransport: AnisetteAuthenticatedTransport
     private let sapTransport = AppleSAPTransport()
     private var signer: SAPSession?
+    private var prepareTask: Task<SAPSession, Error>?
     private var closed = false
     var endpoint: URL?
     private(set) var expiresAt = Date.distantPast
 
-    init(email: String, cookies: [StoreCookie], anisetteHeaders: [String: String]) throws {
+    init(email: String = "", cookies: [StoreCookie] = [], anisetteHeaders: [String: String] = [:]) throws {
         self.email = email
         self.identity = try KeychainMachineIdentity.loadOrCreate()
         self.loginTransport = AnisetteAuthenticatedTransport(
@@ -32,34 +33,57 @@ final class PreparedAppleLoginSession {
     }
 
     func canReuse(for email: String) -> Bool {
-        !closed && self.email == email && signer != nil && expiresAt > Date()
+        guard !closed else { return false }
+        let emailMatches = self.email.isEmpty || self.email == email
+        guard emailMatches else { return false }
+        if signer != nil && expiresAt > Date() {
+            return true
+        }
+        return prepareTask != nil
     }
 
-    func prepare(progress: (AuthenticationStage) -> Void) async throws -> SAPSession {
+    func prepare(progress: @escaping (AuthenticationStage) -> Void) async throws -> SAPSession {
         guard !closed else { throw CancellationError() }
-        if let signer = signer {
+        if let signer, expiresAt > Date() {
             progress(.prepared)
             return signer
         }
-        progress(.bag)
-        let config = try await SAPProtocol(transport: sapTransport).bag(identity: identity)
-        endpoint = try AuthenticationEndpoint.validate(config.authenticationURL)
-        progress(.sap)
-        let created = try SAPSession(guest: NativeSAPGuest(), transport: sapTransport)
-        signer = created
-        try await created.initialize(configuration: config, identity: identity)
-        try Task.checkCancellation()
-        guard !closed else { throw CancellationError() }
-        expiresAt = Date().addingTimeInterval(300)
-        return created
+        if let existingTask = prepareTask {
+            return try await existingTask.value
+        }
+
+        let task = Task<SAPSession, Error> { @MainActor in
+            progress(.bag)
+            let config = try await SAPProtocol(transport: self.sapTransport).bag(identity: self.identity)
+            self.endpoint = try AuthenticationEndpoint.validate(config.authenticationURL)
+            progress(.sap)
+            let created = try SAPSession(guest: NativeSAPGuest(), transport: self.sapTransport)
+            self.signer = created
+            try await created.initialize(configuration: config, identity: self.identity)
+            try Task.checkCancellation()
+            guard !self.closed else { throw CancellationError() }
+            self.expiresAt = Date().addingTimeInterval(300)
+            return created
+        }
+        self.prepareTask = task
+        do {
+            let result = try await task.value
+            self.prepareTask = nil
+            return result
+        } catch {
+            self.prepareTask = nil
+            throw error
+        }
     }
 
     func close() async {
         guard !closed else { return }
         closed = true
+        prepareTask?.cancel()
+        prepareTask = nil
         sapTransport.close()
         loginTransport.close()
-        if let signer = signer {
+        if let signer {
             await signer.close()
         }
     }
@@ -86,7 +110,7 @@ final class VaultController: ObservableObject {
     @Published var availabilityProgress: Double = 0
     @Published var availabilityStatusText: String = ""
 
-    // MARK: - Account Ownership Check State (Check Selected List on Apple ID)
+    // MARK: - Account Ownership Check State
     @Published var isCheckingAccountOwnership: Bool = false
     @Published var accountCheckProgress: Double = 0
     @Published var accountCheckStatusText: String = ""
@@ -94,6 +118,7 @@ final class VaultController: ObservableObject {
         didSet { UserDefaults.standard.set(autoAcquireFreeOnAccountCheck, forKey: "autoAcquireFreeOnAccountCheck") }
     }
     @Published var isAcquiringLicense: Bool = false
+    @Published var sessionNeedsRefreshForPurchase: Bool = false
 
     // MARK: - SideStore Anisette State
     @Published var useSideStoreAnisette: Bool = UserDefaults.standard.object(forKey: "useSideStoreAnisette") as? Bool ?? true {
@@ -106,7 +131,7 @@ final class VaultController: ObservableObject {
     @Published var customAnisetteURL: String = UserDefaults.standard.string(forKey: "customAnisetteURL") ?? "" {
         didSet { UserDefaults.standard.set(customAnisetteURL, forKey: "customAnisetteURL") }
     }
-    @Published var anisetteStatusText: String = "Не проверено"
+    @Published var anisetteStatusText: String = "Готово к работе"
     @Published var isTestingAnisette: Bool = false
     @Published var lastAnisettePayload: SideStoreAnisettePayload?
 
@@ -151,10 +176,11 @@ final class VaultController: ObservableObject {
     private let anisetteClient = SideStoreAnisetteClient()
     private let catalogService = AppCatalogService()
     private var storeSession: StoreSession?
-    private var storeTransport: AnisetteAuthenticatedTransport?
+    private var storeTransport: AppleAuthenticationTransport?
     private var preparedLogin: PreparedAppleLoginSession?
     private var pendingCookies: [StoreCookie] = []
     private var authTask: Task<Void, Never>?
+    private var prewarmTask: Task<Void, Never>?
     private var downloadTask: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
     private var availabilityTask: Task<Void, Never>?
@@ -186,11 +212,11 @@ final class VaultController: ObservableObject {
             await refreshAnisetteServers()
         }
 
-        // Automatically check the 20 freshest RU Top IDs first, then custom .txt + top 60 of AppsList
+        // Automatically check the 20 freshest RU Top IDs first, then custom .txt + top 40 of AppsList
         let topIDs = AppCatalogService.ruTopDefinitions.map(\.id)
-        let uncheckedMap = Dictionary((popularApps + customApps).map { ($0.id, $0.status) }, uniquingKeysWith: { first, _ in first })
-        let initialCandidates = topIDs + customApps.map(\.id) + popularApps.prefix(60).map(\.id)
-        let initialUnchecked = initialCandidates.filter { (uncheckedMap[$0] ?? .unchecked) == .unchecked }
+        let statusByID = Dictionary((popularApps + customApps).map { ($0.id, $0.status) }, uniquingKeysWith: { first, _ in first })
+        let initialCandidates = topIDs + customApps.map(\.id) + popularApps.prefix(40).map(\.id)
+        let initialUnchecked = initialCandidates.filter { (statusByID[$0] ?? .unchecked) == .unchecked }
         if !initialUnchecked.isEmpty {
             checkAvailability(appIDs: initialUnchecked, label: "Проверка Топ RU и списка")
         }
@@ -202,15 +228,31 @@ final class VaultController: ObservableObject {
         for secret in [password, activeAccount?.passwordToken ?? "", activeAccount?.dsid ?? ""] where !secret.isEmpty {
             clean = clean.replacingOccurrences(of: secret, with: "[redacted]")
         }
-        let entry = VaultLogEntry(timestamp: Date(), level: level, category: category, message: clean)
-        logs.insert(entry, at: 0)
-        if logs.count > 250 {
-            logs.removeLast(logs.count - 250)
+        logs.insert(VaultLogEntry(timestamp: Date(), level: level, category: category, message: clean), at: 0)
+        if logs.count > 200 {
+            logs.removeLast(logs.count - 200)
         }
     }
 
     var formattedLogsText: String {
         logs.reversed().map { "[\($0.formattedTime)] [\($0.level.rawValue)] [\($0.category)] \($0.message)" }.joined(separator: "\n")
+    }
+
+    // MARK: - Shared List Mutation Helper (Avoids Duplicate Loops & Unnecessary Diffs)
+    private func mutateCuratedEntries(_ transform: (inout CuratedAppEntry) -> Bool) {
+        var nextPopular = popularApps
+        var popularChanged = false
+        for idx in nextPopular.indices where transform(&nextPopular[idx]) {
+            popularChanged = true
+        }
+        if popularChanged { popularApps = nextPopular }
+
+        var nextCustom = customApps
+        var customChanged = false
+        for idx in nextCustom.indices where transform(&nextCustom[idx]) {
+            customChanged = true
+        }
+        if customChanged { customApps = nextCustom }
     }
 
     // MARK: - Popular & .txt Lists + Deleted-Status Checker
@@ -226,7 +268,7 @@ final class VaultController: ObservableObject {
                 applySavedAccountOwnershipCache()
                 availabilityStatusText = "Список обновлён: \(updated.count) приложений"
                 log(.success, category: "List", "Синхронизирован AppsList.txt с GitHub (\(updated.count) шт.)")
-                let unchecked = updated.prefix(160).filter { $0.status == .unchecked }.map(\.id)
+                let unchecked = updated.prefix(120).filter { $0.status == .unchecked }.map(\.id)
                 if !unchecked.isEmpty {
                     checkAvailability(appIDs: unchecked, label: "Проверка новых позиций")
                 }
@@ -257,9 +299,7 @@ final class VaultController: ObservableObject {
     func importCustomTxtFile(url: URL) {
         let accessed = url.startAccessingSecurityScopedResource()
         defer {
-            if accessed {
-                url.stopAccessingSecurityScopedResource()
-            }
+            if accessed { url.stopAccessingSecurityScopedResource() }
         }
         do {
             let text = try String(contentsOf: url, encoding: .utf8)
@@ -274,12 +314,9 @@ final class VaultController: ObservableObject {
     func checkAvailabilityForSource(_ source: CuratedListSource, onlyUnchecked: Bool = false) {
         let items: [CuratedAppEntry]
         switch source {
-        case .popular:
-            items = popularApps
-        case .custom:
-            items = customApps
-        case .byIOS:
-            items = customApps.filter { !$0.iosVersionMap.isEmpty }
+        case .popular: items = popularApps
+        case .custom: items = customApps
+        case .byIOS: items = customApps.filter { !$0.iosVersionMap.isEmpty }
         }
         let targetIDs = (onlyUnchecked ? items.filter { $0.status == .unchecked } : items).map(\.id)
         guard !targetIDs.isEmpty else {
@@ -300,7 +337,11 @@ final class VaultController: ObservableObject {
         availabilityStatusText = "\(label) (0/\(uniqueIDs.count))…"
 
         let idSet = Set(uniqueIDs)
-        markChecking(ids: idSet)
+        mutateCuratedEntries { entry in
+            guard idSet.contains(entry.id), entry.status == .unchecked else { return false }
+            entry.status = .checking
+            return true
+        }
 
         availabilityTask = Task {
             defer {
@@ -309,7 +350,7 @@ final class VaultController: ObservableObject {
             }
             let updates = await catalogService.checkAvailability(appIDs: uniqueIDs, chunkSize: 80) { [weak self] chunk, processed, total in
                 Task { @MainActor in
-                    guard let self = self else { return }
+                    guard let self else { return }
                     self.applyMetadataUpdates(chunk)
                     self.availabilityProgress = Double(processed) / Double(max(1, total))
                     self.availabilityStatusText = "\(label): \(processed) / \(total)"
@@ -331,106 +372,42 @@ final class VaultController: ObservableObject {
         availabilityStatusText = "Проверка остановлена"
     }
 
-    private func markChecking(ids: Set<String>) {
-        var updatedPopular = popularApps
-        var popularChanged = false
-        for idx in updatedPopular.indices where ids.contains(updatedPopular[idx].id) {
-            if updatedPopular[idx].status == .unchecked {
-                updatedPopular[idx].status = .checking
-                popularChanged = true
-            }
-        }
-        if popularChanged { popularApps = updatedPopular }
-
-        var updatedCustom = customApps
-        var customChanged = false
-        for idx in updatedCustom.indices where ids.contains(updatedCustom[idx].id) {
-            if updatedCustom[idx].status == .unchecked {
-                updatedCustom[idx].status = .checking
-                customChanged = true
-            }
-        }
-        if customChanged { customApps = updatedCustom }
-    }
-
     private func applyMetadataUpdates(_ updates: [String: CachedAppMetadata]) {
         guard !updates.isEmpty else { return }
-
-        var updatedPopular = popularApps
-        var popularChanged = false
-        for idx in updatedPopular.indices {
-            if let meta = updates[updatedPopular[idx].id] {
-                updatedPopular[idx].status = meta.status
-                if let icon = meta.iconURL { updatedPopular[idx].iconURL = icon }
-                if let bundle = meta.bundleID { updatedPopular[idx].bundleID = bundle }
-                if let artist = meta.artistName { updatedPopular[idx].artistName = artist }
-                if let ver = meta.storeVersion { updatedPopular[idx].storeVersion = ver }
-                popularChanged = true
-            }
+        mutateCuratedEntries { entry in
+            guard let meta = updates[entry.id] else { return false }
+            var changed = false
+            if entry.status != meta.status { entry.status = meta.status; changed = true }
+            if let icon = meta.iconURL, entry.iconURL != icon { entry.iconURL = icon; changed = true }
+            if let bundle = meta.bundleID, entry.bundleID != bundle { entry.bundleID = bundle; changed = true }
+            if let artist = meta.artistName, entry.artistName != artist { entry.artistName = artist; changed = true }
+            if let ver = meta.storeVersion, entry.storeVersion != ver { entry.storeVersion = ver; changed = true }
+            return changed
         }
-        if popularChanged { popularApps = updatedPopular }
-
-        var updatedCustom = customApps
-        var customChanged = false
-        for idx in updatedCustom.indices {
-            if let meta = updates[updatedCustom[idx].id] {
-                updatedCustom[idx].status = meta.status
-                if let icon = meta.iconURL { updatedCustom[idx].iconURL = icon }
-                if let bundle = meta.bundleID { updatedCustom[idx].bundleID = bundle }
-                if let artist = meta.artistName { updatedCustom[idx].artistName = artist }
-                if let ver = meta.storeVersion { updatedCustom[idx].storeVersion = ver }
-                customChanged = true
-            }
-        }
-        if customChanged { customApps = updatedCustom }
     }
 
     // MARK: - Per-Account Ownership Check (Selected/Filtered List on Apple ID)
     func applySavedAccountOwnershipCache() {
         guard let dsid = activeAccount?.dsid, !dsid.isEmpty else {
-            clearAccountOwnershipInMemory()
+            applyAccountStatusUpdates([:], resetUnlisted: true)
             return
         }
         let cache = catalogService.loadAccountOwnershipCache(dsid: dsid)
         applyAccountStatusUpdates(cache, resetUnlisted: true)
     }
 
-    private func clearAccountOwnershipInMemory() {
-        applyAccountStatusUpdates([:], resetUnlisted: true)
-    }
-
     private func applyAccountStatusUpdates(_ updates: [String: AccountOwnershipStatus], resetUnlisted: Bool = false) {
-        var updatedPopular = popularApps
-        var popularChanged = false
-        for idx in updatedPopular.indices {
-            let id = updatedPopular[idx].id
-            if let next = updates[id] {
-                if updatedPopular[idx].accountStatus != next {
-                    updatedPopular[idx].accountStatus = next
-                    popularChanged = true
-                }
-            } else if resetUnlisted && updatedPopular[idx].accountStatus != .unchecked {
-                updatedPopular[idx].accountStatus = .unchecked
-                popularChanged = true
+        mutateCuratedEntries { entry in
+            if let next = updates[entry.id] {
+                guard entry.accountStatus != next else { return false }
+                entry.accountStatus = next
+                return true
+            } else if resetUnlisted && entry.accountStatus != .unchecked {
+                entry.accountStatus = .unchecked
+                return true
             }
+            return false
         }
-        if popularChanged { popularApps = updatedPopular }
-
-        var updatedCustom = customApps
-        var customChanged = false
-        for idx in updatedCustom.indices {
-            let id = updatedCustom[idx].id
-            if let next = updates[id] {
-                if updatedCustom[idx].accountStatus != next {
-                    updatedCustom[idx].accountStatus = next
-                    customChanged = true
-                }
-            } else if resetUnlisted && updatedCustom[idx].accountStatus != .unchecked {
-                updatedCustom[idx].accountStatus = .unchecked
-                customChanged = true
-            }
-        }
-        if customChanged { customApps = updatedCustom }
     }
 
     func cancelAccountOwnershipCheck() {
@@ -463,7 +440,6 @@ final class VaultController: ObservableObject {
             return
         }
 
-        // Cap batch at 50 items per run to prevent Apple Store rate-limiting
         let maxBatch = 50
         let wasCapped = filteredTargets.count > maxBatch
         let targets = Array(filteredTargets.prefix(maxBatch))
@@ -526,49 +502,49 @@ final class VaultController: ObservableObject {
                     } catch is CancellationError {
                         applyAccountStatusUpdates([entry.id: cache[entry.id] ?? .unchecked])
                         break accountLoop
-                    } catch {
-                        if let storeErr = error as? StoreError {
-                            switch storeErr {
-                            case .licenseRequired:
-                                if shouldAutoAcquire && entry.status != .deletedGlobally {
-                                    accountCheckStatusText = "Покупка \(index + 1)/\(total): \(entry.name)…"
-                                    do {
-                                        let preferredCountry: String? = entry.status == .deletedInRUAvailableUS ? "us" : nil
-                                        try await session.acquireFreeLicense(appID: entry.id, country: preferredCountry)
-                                        resolvedStatus = .owned
-                                        ownedCount += 1
-                                        acquiredCount += 1
-                                        log(.success, category: "Purchase", "Приобретено на аккаунт: \(entry.name) (ID \(entry.id))")
-                                    } catch is CancellationError {
-                                        applyAccountStatusUpdates([entry.id: cache[entry.id] ?? .unchecked])
-                                        break accountLoop
-                                    } catch {
-                                        if (error as? StoreError) == .sessionExpired {
-                                            applyAccountStatusUpdates([entry.id: cache[entry.id] ?? .unchecked])
-                                            catalogService.saveAccountOwnershipCache(cache, dsid: dsid)
-                                            accountCheckStatusText = "Сессия Apple ID истекла — войдите заново"
-                                            log(.error, category: "AccountCheck", "Сессия истекла во время покупки")
-                                            return
-                                        }
-                                        resolvedStatus = .notOwned
-                                        notOwnedCount += 1
-                                    }
-                                } else {
+                    } catch let storeErr as StoreError {
+                        switch storeErr {
+                        case .licenseRequired:
+                            if shouldAutoAcquire && entry.status != .deletedGlobally {
+                                accountCheckStatusText = "Покупка \(index + 1)/\(total): \(entry.name)…"
+                                do {
+                                    let preferredCountry: String? = entry.status == .deletedInRUAvailableUS ? "us" : nil
+                                    try await session.acquireFreeLicense(appID: entry.id, country: preferredCountry, skipLookup: false)
+                                    sessionNeedsRefreshForPurchase = false
+                                    resolvedStatus = .owned
+                                    ownedCount += 1
+                                    acquiredCount += 1
+                                    log(.success, category: "Purchase", "Приобретено на аккаунт: \(entry.name) (ID \(entry.id))")
+                                } catch is CancellationError {
+                                    applyAccountStatusUpdates([entry.id: cache[entry.id] ?? .unchecked])
+                                    break accountLoop
+                                } catch let buyErr as StoreError where buyErr == .sessionExpired {
+                                    sessionNeedsRefreshForPurchase = true
+                                    applyAccountStatusUpdates([entry.id: cache[entry.id] ?? .unchecked])
+                                    catalogService.saveAccountOwnershipCache(cache, dsid: dsid)
+                                    accountCheckStatusText = "Токен покупок истёк — обновите вход на вкладке «Вход»"
+                                    log(.error, category: "AccountCheck", "Сессия покупок истекла (2034) — требуется повторный вход")
+                                    return
+                                } catch {
                                     resolvedStatus = .notOwned
                                     notOwnedCount += 1
                                 }
-                            case .sessionExpired:
-                                applyAccountStatusUpdates([entry.id: cache[entry.id] ?? .unchecked])
-                                catalogService.saveAccountOwnershipCache(cache, dsid: dsid)
-                                accountCheckStatusText = "Сессия Apple ID истекла — войдите заново"
-                                log(.error, category: "AccountCheck", "Сессия истекла во время проверки списка")
-                                return
-                            default:
-                                resolvedStatus = .unavailable
+                            } else {
+                                resolvedStatus = .notOwned
+                                notOwnedCount += 1
                             }
-                        } else {
+                        case .sessionExpired:
+                            sessionNeedsRefreshForPurchase = true
+                            applyAccountStatusUpdates([entry.id: cache[entry.id] ?? .unchecked])
+                            catalogService.saveAccountOwnershipCache(cache, dsid: dsid)
+                            accountCheckStatusText = "Сессия Apple ID истекла — обновите вход на вкладке «Вход»"
+                            log(.error, category: "AccountCheck", "Сессия истекла во время проверки списка")
+                            return
+                        default:
                             resolvedStatus = .unavailable
                         }
+                    } catch {
+                        resolvedStatus = .unavailable
                     }
 
                     checkedCount += 1
@@ -576,12 +552,12 @@ final class VaultController: ObservableObject {
                     applyAccountStatusUpdates([entry.id: resolvedStatus])
                     accountCheckProgress = Double(checkedCount) / Double(max(1, total))
 
-                    if checkedCount % 3 == 0 {
+                    if checkedCount % 5 == 0 {
                         catalogService.saveAccountOwnershipCache(cache, dsid: dsid)
                     }
 
                     if index + 1 < total && !Task.isCancelled {
-                        try? await Task.sleep(nanoseconds: 120_000_000)
+                        try? await Task.sleep(nanoseconds: 80_000_000)
                     }
                 }
 
@@ -644,7 +620,7 @@ final class VaultController: ObservableObject {
     func testSideStoreAnisette() {
         guard !isTestingAnisette else { return }
         isTestingAnisette = true
-        anisetteStatusText = "Проверка SideStore Anisette…"
+        anisetteStatusText = "Быстрый опрос серверов SideStore…"
         Task {
             defer { isTestingAnisette = false }
             do {
@@ -655,7 +631,7 @@ final class VaultController: ObservableObject {
                 lastAnisettePayload = payload
                 selectedAnisetteURL = payload.serverAddress
                 anisetteStatusText = "OK: \(payload.serverName) (\(payload.latencyMs) мс)"
-                log(.success, category: "Anisette", "Получены заголовки от \(payload.serverName) за \(payload.latencyMs) мс (RINFO=\(payload.routingInfo))")
+                log(.success, category: "Anisette", "Anisette готов: \(payload.serverName) за \(payload.latencyMs) мс (RINFO=\(payload.routingInfo))")
             } catch {
                 anisetteStatusText = "Ошибка: \(error.localizedDescription)"
                 log(.error, category: "Anisette", error.localizedDescription)
@@ -663,9 +639,8 @@ final class VaultController: ObservableObject {
         }
     }
 
-    private func fetchAnisetteHeadersIfEnabled() async -> [String: String] {
+    private func fetchAnisetteAuthHeadersIfEnabled() async -> [String: String] {
         guard useSideStoreAnisette else {
-            log(.info, category: "Anisette", "Режим без Anisette (только FairPlay SAP)")
             return [:]
         }
         do {
@@ -675,16 +650,39 @@ final class VaultController: ObservableObject {
             )
             lastAnisettePayload = payload
             anisetteStatusText = "OK: \(payload.serverName) (\(payload.latencyMs) мс)"
-            log(.success, category: "Anisette", "SideStore Anisette активен: \(payload.serverName) (\(payload.latencyMs) мс)")
-            return payload.storeHeaders()
+            log(.success, category: "Anisette", "SideStore Anisette: \(payload.serverName) (\(payload.latencyMs) мс)")
+            return payload.authHeaders()
         } catch {
-            anisetteStatusText = "Fallback без Anisette: \(error.localizedDescription)"
-            log(.warning, category: "Anisette", "Серверы Anisette недоступны, продолжение с FairPlay SAP: \(error.localizedDescription)")
+            anisetteStatusText = "Fallback: только FairPlay SAP"
+            log(.warning, category: "Anisette", "Anisette недоступен — вход через чистый FairPlay SAP")
             return [:]
         }
     }
 
-    // MARK: - Apple ID Authentication (SideStore Anisette + Native MapleSAP)
+    // MARK: - Pre-Warm FairPlay SAP Session (Anonymous — Cuts Login Time in Half!)
+    func prewarmLoginSessionIfNeeded() {
+        guard !isAuthenticated || sessionNeedsRefreshForPurchase else { return }
+        guard !isAuthenticating else { return }
+        if let existing = preparedLogin, existing.canReuse(for: appleId.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            return
+        }
+        prewarmTask?.cancel()
+        prewarmTask = Task {
+            do {
+                let prepared = try PreparedAppleLoginSession(email: "")
+                self.preparedLogin = prepared
+                _ = try await prepared.prepare { _ in }
+                log(.info, category: "SAP", "FairPlay SAP прогрет заранее — вход будет мгновенным")
+            } catch {
+                if let failed = self.preparedLogin {
+                    self.preparedLogin = nil
+                    await failed.close()
+                }
+            }
+        }
+    }
+
+    // MARK: - Apple ID Authentication (Fast Parallel SideStore Anisette + Native FairPlay SAP)
     func restoreSavedAccount() {
         do {
             guard let saved = try KeychainStoreAccount().load() else { return }
@@ -692,12 +690,23 @@ final class VaultController: ObservableObject {
             activeAccount = saved
             appleId = saved.email
             isAuthenticated = true
+            sessionNeedsRefreshForPurchase = false
             authStatusText = "Сессия восстановлена: \(saved.email)"
             applySavedAccountOwnershipCache()
             log(.success, category: "Auth", "Сохранённая сессия восстановлена из Keychain (\(saved.email))")
         } catch {
             log(.warning, category: "Auth", "Не удалось восстановить сохранённую сессию — требуется повторный вход")
         }
+    }
+
+    func prepareReLoginForPurchase() {
+        if let email = activeAccount?.email, !email.isEmpty {
+            appleId = email
+        }
+        resetTwoFactor()
+        sessionNeedsRefreshForPurchase = true
+        selectedTab = 4
+        prewarmLoginSessionIfNeeded()
     }
 
     func signIn() {
@@ -709,7 +718,7 @@ final class VaultController: ObservableObject {
 
         isAuthenticating = true
         authErrorText = ""
-        authStatusText = "Подготовка входа…"
+        authStatusText = requires2FA ? "Отправка кода 2FA…" : "Инициализация SAP и Anisette…"
 
         authTask = Task {
             defer {
@@ -721,61 +730,75 @@ final class VaultController: ObservableObject {
 
             do {
                 _ = try TwoFactorAuthentication.normalize(code)
-                let anisetteHeaders = await fetchAnisetteHeadersIfEnabled()
 
+                // Reuse warm/pre-warmed SAP session if available; otherwise initialize SAP + race Anisette in PARALLEL!
                 let prepared: PreparedAppleLoginSession
                 if let existing = preparedLogin, existing.canReuse(for: email) {
+                    existing.email = email
                     prepared = existing
-                    prepared.loginTransport.updateAnisetteHeaders(anisetteHeaders)
-                    log(.info, category: "SAP", "Переиспользована активная SAP-сессия для 2FA")
+                    log(.info, category: "SAP", "Используется готовая SAP-сессия")
                 } else {
                     if let existing = preparedLogin {
                         await existing.close()
                     }
                     preparedLogin = nil
-                    prepared = try PreparedAppleLoginSession(
-                        email: email,
-                        cookies: challengeCookies,
-                        anisetteHeaders: anisetteHeaders
-                    )
+                    prepared = try PreparedAppleLoginSession(email: email, cookies: challengeCookies)
                     preparedLogin = prepared
                 }
                 currentPrep = prepared
 
+                // Run SideStore Anisette 4-way race and SAP bag/initialization concurrently!
+                async let anisetteHeadersTask = fetchAnisetteAuthHeadersIfEnabled()
                 let signer = try await prepared.prepare { stage in
-                    self.authStatusText = stage.rawValue
+                    self.authStatusText = Self.localizedAuthStage(stage)
                     self.log(.info, category: "SAP", stage.rawValue)
                 }
+                let anisetteHeaders = await anisetteHeadersTask
+                prepared.loginTransport.updateAnisetteHeaders(anisetteHeaders)
+
                 guard let endpoint = prepared.endpoint else { throw CancellationError() }
 
-                let authentication = AppleAuthentication(
-                    transport: prepared.loginTransport,
-                    signer: signer,
-                    persistence: KeychainStoreAccount(),
-                    diagnostic: { [weak self] event in
-                        await MainActor.run {
-                            self?.log(.info, category: "Auth", event)
+                func runLogin() async throws -> AuthenticationOutcome {
+                    let authentication = AppleAuthentication(
+                        transport: prepared.loginTransport,
+                        signer: signer,
+                        persistence: KeychainStoreAccount(),
+                        diagnostic: { [weak self] event in
+                            await MainActor.run {
+                                self?.log(.info, category: "Auth", event)
+                            }
+                        },
+                        automaticRecovery: false
+                    )
+                    return try await authentication.login(
+                        email: email,
+                        password: secret,
+                        code: code,
+                        identity: prepared.identity,
+                        endpoint: prepared.endpoint ?? endpoint,
+                        resolvedEndpoint: { resolved in
+                            await MainActor.run {
+                                prepared.endpoint = resolved
+                            }
                         }
-                    },
-                    automaticRecovery: true
-                )
+                    ) { stage in
+                        await MainActor.run {
+                            self.authStatusText = Self.localizedAuthStage(stage)
+                            self.log(.info, category: "Auth", stage.rawValue)
+                        }
+                    }
+                }
 
-                let outcome = try await authentication.login(
-                    email: email,
-                    password: secret,
-                    code: code,
-                    identity: prepared.identity,
-                    endpoint: endpoint,
-                    resolvedEndpoint: { resolved in
-                        await MainActor.run {
-                            prepared.endpoint = resolved
-                        }
-                    }
-                ) { stage in
-                    await MainActor.run {
-                        self.authStatusText = stage.rawValue
-                        self.log(.info, category: "Auth", stage.rawValue)
-                    }
+                let outcome: AuthenticationOutcome
+                do {
+                    outcome = try await runLogin()
+                } catch let firstError where !anisetteHeaders.isEmpty && Self.shouldFallbackWithoutAnisette(firstError) {
+                    // Instant automatic fallback: if third-party SideStore Anisette headers triggered a rejection,
+                    // retry immediately with pure on-device FairPlay SAP on the already-warm SAPSession!
+                    log(.warning, category: "Auth", "Anisette отклонён Apple — мгновенный повтор через чистый FairPlay SAP")
+                    authStatusText = "Повтор через чистый FairPlay SAP…"
+                    prepared.loginTransport.updateAnisetteHeaders([:])
+                    outcome = try await runLogin()
                 }
 
                 switch outcome {
@@ -791,6 +814,7 @@ final class VaultController: ObservableObject {
                     resetStoreSession()
                     activeAccount = account
                     isAuthenticated = true
+                    sessionNeedsRefreshForPurchase = false
                     requires2FA = false
                     password = ""
                     twoFactorCode = ""
@@ -801,7 +825,7 @@ final class VaultController: ObservableObject {
                 }
             } catch is CancellationError {
                 authStatusText = "Вход отменён"
-                log(.warning, category: "Auth", "Вход отменён пользователем")
+                log(.warning, category: "Auth", "Вход отменён")
             } catch {
                 if let prep = currentPrep {
                     if requires2FA {
@@ -832,6 +856,33 @@ final class VaultController: ObservableObject {
         }
     }
 
+    private static func shouldFallbackWithoutAnisette(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        if let authErr = error as? AuthenticationError {
+            switch authErr {
+            case .invalidCredentials, .invalidCode, .accountDisabled:
+                return false
+            default:
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func localizedAuthStage(_ stage: AuthenticationStage) -> String {
+        switch stage {
+        case .bag: return "Загрузка конфигурации Apple…"
+        case .sap: return "Инициализация FairPlay SAP…"
+        case .signing: return "Подпись запроса…"
+        case .authenticating: return "Подключение к Apple ID…"
+        case .redirect: return "Перенаправление на сервер Apple…"
+        case .retrying: return "Повторная попытка…"
+        case .prepared: return "Быстрый вход (SAP готов)…"
+        case .twoFactor: return "Код 2FA отправлен на ваше устройство"
+        case .saving: return "Сохранение сессии в Keychain…"
+        }
+    }
+
     func resetTwoFactor() {
         authTask?.cancel()
         if let prep = preparedLogin {
@@ -847,10 +898,12 @@ final class VaultController: ObservableObject {
 
     func signOut() {
         authTask?.cancel()
+        prewarmTask?.cancel()
         downloadTask?.cancel()
         accountCheckTask?.cancel()
         isCheckingAccountOwnership = false
         accountCheckStatusText = ""
+        sessionNeedsRefreshForPurchase = false
         resetTwoFactor()
         resetStoreSession()
         try? KeychainKBSync().clear()
@@ -859,12 +912,12 @@ final class VaultController: ObservableObject {
         isAuthenticated = false
         password = ""
         resolvedApp = nil
-        clearAccountOwnershipInMemory()
+        applyAccountStatusUpdates([:], resetUnlisted: true)
         authStatusText = "Выход выполнен"
         log(.info, category: "Auth", "Сессия и kbsync очищены")
     }
 
-    // MARK: - StoreSession Factory
+    // MARK: - StoreSession Factory (Clean AppleAuthenticationTransport — Zero Stale Anisette Headers!)
     private func resetStoreSession() {
         storeTransport?.close()
         storeTransport = nil
@@ -878,11 +931,12 @@ final class VaultController: ObservableObject {
         guard let account = activeAccount else {
             throw AuthenticationError.invalidSession
         }
-        let anisetteHeaders = await fetchAnisetteHeadersIfEnabled()
-        let transport = AnisetteAuthenticatedTransport(
+        // IMPORTANT (ipatool / WaffleStore parity):
+        // Store commerce & buyProduct MUST NOT carry frozen third-party Anisette OTP headers
+        // (X-Apple-AMD / X-Apple-I-Time), which expire after ~60s and cause Apple error 1008/2042 ("session expired")!
+        let transport = AppleAuthenticationTransport(
             cookies: account.cookies,
-            isolatedConnections: false,
-            anisetteHeaders: anisetteHeaders
+            isolatedConnections: false
         )
         let session = try StoreSession(
             account: account,
@@ -935,6 +989,13 @@ final class VaultController: ObservableObject {
             var detectedAvailability: AppAvailabilityStatus = inspectedInputAvailability
             var detectedIconURL: String? = inspectedInputIconURL
 
+            // Race public lookup & version history concurrently in the background while checking Apple Store!
+            let publicHistoryTask: Task<[AppVersionEntry], Never>? = numericID.map { id in
+                Task { [catalogService] in
+                    await catalogService.fetchPublicVersionHistory(appID: id)
+                }
+            }
+
             if let appID = numericID {
                 let lookupResult = await catalogService.lookupStoreItem(appID: appID)
                 storeItem = lookupResult.item
@@ -947,14 +1008,15 @@ final class VaultController: ObservableObject {
                 applyMetadataUpdates([appID: lookupResult.meta])
             }
 
-            // If not logged into Apple ID yet, still allow inspecting App Store apps & public version history
             if !isAuthenticated {
                 if let appID = numericID {
+                    let history = await (publicHistoryTask?.value ?? [])
                     await buildUnownedPreview(
                         appID: appID,
                         storeItem: storeItem,
                         availability: detectedAvailability,
                         fallbackIcon: detectedIconURL,
+                        prefetchedHistory: history,
                         reason: "Войдите в Apple ID для скачивания IPA"
                     )
                 } else {
@@ -1010,7 +1072,7 @@ final class VaultController: ObservableObject {
                     bundleID: appObj.bundleID,
                     status: detectedAvailability == .unchecked ? (isDeletedDirect ? .deletedGlobally : .availableRU) : detectedAvailability
                 )
-                if let finalIcon = finalIcon {
+                if let finalIcon {
                     inspectedInputIconURL = finalIcon
                     let patch = CachedAppMetadata(
                         appID: appObj.id,
@@ -1024,13 +1086,15 @@ final class VaultController: ObservableObject {
                     applyMetadataUpdates([appObj.id: patch])
                 }
 
-                // Enrich Apple's availableVersionIDs with human-readable version strings from public history
-                let publicHistory = await catalogService.fetchPublicVersionHistory(appID: appObj.id)
+                let publicHistory: [AppVersionEntry]
+                if let task = publicHistoryTask {
+                    publicHistory = await task.value
+                } else {
+                    publicHistory = await catalogService.fetchPublicVersionHistory(appID: appObj.id)
+                }
                 let historyByID = Dictionary(publicHistory.map { ($0.externalVersionID, $0) }, uniquingKeysWith: { first, _ in first })
                 let mergedEntries: [AppVersionEntry] = downloadObj.availableVersionIDs.map { verID in
-                    if let rich = historyByID[verID] {
-                        return rich
-                    }
+                    if let rich = historyByID[verID] { return rich }
                     return AppVersionEntry(
                         externalVersionID: verID,
                         bundleVersion: verID == downloadObj.externalVersionID ? storeItem?.version : nil,
@@ -1075,13 +1139,14 @@ final class VaultController: ObservableObject {
                     applyAccountStatusUpdates([appID: .notOwned])
                 }
 
-                // Fallback to App Store preview + public version history instead of blocking with an error!
                 if let appID = numericID {
+                    let history = await (publicHistoryTask?.value ?? [])
                     let showedPreview = await buildUnownedPreview(
                         appID: appID,
                         storeItem: storeItem,
                         availability: detectedAvailability,
                         fallbackIcon: detectedIconURL,
+                        prefetchedHistory: history,
                         reason: isLicenseMissing
                             ? "Нет на текущем Apple ID — просмотр версий из App Store"
                             : "Просмотр каталога и истории версий"
@@ -1106,13 +1171,12 @@ final class VaultController: ObservableObject {
         storeItem: ITunesSearchItem?,
         availability: AppAvailabilityStatus,
         fallbackIcon: String?,
+        prefetchedHistory: [AppVersionEntry],
         reason: String
     ) async -> Bool {
-        let publicVersions = await catalogService.fetchPublicVersionHistory(appID: appID)
         let knownEntry = (popularApps + customApps).first(where: { $0.id == appID })
 
-        // Include any iOS-mapped External Version IDs from custom .txt if public history is empty
-        var versionEntries = publicVersions
+        var versionEntries = prefetchedHistory
         if versionEntries.isEmpty, let mapped = knownEntry?.iosVersionMap, !mapped.isEmpty {
             let uniqueMapped = Array(Set(mapped.values)).sorted { (UInt64($0) ?? 0) > (UInt64($1) ?? 0) }
             versionEntries = uniqueMapped.map {
@@ -1120,7 +1184,6 @@ final class VaultController: ObservableObject {
             }
         }
 
-        // Show preview if the app exists in App Store OR has public version history
         guard storeItem != nil || !versionEntries.isEmpty else {
             return false
         }
@@ -1151,7 +1214,14 @@ final class VaultController: ObservableObject {
         return true
     }
 
-    // MARK: - Native In-App Free License Purchase (Apple buyProduct, same as IPA_Downloader / ipatool)
+    // MARK: - Native In-App Free License Purchase (ipatool-parity MZFinance buyProduct)
+    private static func isKnownFreePrice(_ formattedPrice: String?) -> Bool {
+        guard let price = formattedPrice?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !price.isEmpty else {
+            return false
+        }
+        return price == "free" || price == "бесплатно" || price == "0" || price == "0 ₽" || price == "$0.00"
+    }
+
     func acquireLicenseForResolvedApp() {
         guard let bundle = resolvedApp else { return }
         guard isAuthenticated, let dsid = activeAccount?.dsid, !dsid.isEmpty else {
@@ -1174,7 +1244,13 @@ final class VaultController: ObservableObject {
             do {
                 let session = try await getStoreSession()
                 let preferredCountry: String? = bundle.availability == .deletedInRUAvailableUS ? "us" : nil
-                try await session.acquireFreeLicense(appID: bundle.appID, country: preferredCountry)
+                let knownFree = Self.isKnownFreePrice(bundle.formattedPrice)
+                try await session.acquireFreeLicense(
+                    appID: bundle.appID,
+                    country: preferredCountry,
+                    skipLookup: knownFree
+                )
+                sessionNeedsRefreshForPurchase = false
 
                 catalogService.recordAccountOwnership(appID: bundle.appID, status: .owned, dsid: dsid)
                 applyAccountStatusUpdates([bundle.appID: .owned])
@@ -1182,6 +1258,11 @@ final class VaultController: ObservableObject {
                 log(.success, category: "Purchase", "Приобретена лицензия для \(bundle.appName) (ID \(bundle.appID))")
 
                 inspectApp(forceDirectDeleted: bundle.isDeletedDirect)
+            } catch let storeErr as StoreError where storeErr == .sessionExpired {
+                sessionNeedsRefreshForPurchase = true
+                extractorErrorText = "Токен Apple ID для покупок истёк (для удалённых приложений kbsync ещё действует, но для покупки новой лицензии нужно обновить вход)."
+                extractorStatusText = "Требуется обновить вход для покупки"
+                log(.error, category: "Purchase", "Сессия покупок истекла (2034) для ID \(bundle.appID)")
             } catch {
                 let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 extractorErrorText = msg
@@ -1222,6 +1303,19 @@ final class VaultController: ObservableObject {
                 try fm.createDirectory(at: scratch, withIntermediateDirectories: true)
                 let session = try await getStoreSession()
                 let expectedBundle: String? = bundle.bundleID.hasPrefix("id") ? nil : bundle.bundleID
+                let preferredCountry: String? = bundle.availability == .deletedInRUAvailableUS ? "us" : nil
+                let knownFree = Self.isKnownFreePrice(bundle.formattedPrice)
+
+                // If unowned & available in App Store, acquire free license first via hardened ipatool-parity buyProduct
+                if !bundle.isOwnedOnAccount && bundle.availability != .deletedGlobally {
+                    downloadDetailText = "Добавление бесплатной лицензии на аккаунт…"
+                    try await session.acquireFreeLicense(
+                        appID: bundle.appID,
+                        country: preferredCountry,
+                        skipLookup: knownFree
+                    )
+                    sessionNeedsRefreshForPurchase = false
+                }
 
                 var resolvedStoreApp: StoreApp
                 var descriptor: StoreDownload
@@ -1237,8 +1331,12 @@ final class VaultController: ObservableObject {
                         descriptor = result.download
                     } catch let err as StoreError where err == .licenseRequired && bundle.availability != .deletedGlobally {
                         downloadDetailText = "Добавление бесплатной лицензии на аккаунт…"
-                        let country: String? = bundle.availability == .deletedInRUAvailableUS ? "us" : nil
-                        try await session.acquireFreeLicense(appID: bundle.appID, country: country)
+                        try await session.acquireFreeLicense(
+                            appID: bundle.appID,
+                            country: preferredCountry,
+                            skipLookup: knownFree
+                        )
+                        sessionNeedsRefreshForPurchase = false
                         let result = try await session.inspectDeleted(
                             appID: bundle.appID,
                             externalVersionID: versionID,
@@ -1253,31 +1351,43 @@ final class VaultController: ObservableObject {
                         if let existing = bundle.storeApp {
                             appObj = existing
                         } else {
-                            appObj = try await session.lookup(bundle.appID)
+                            appObj = try await session.lookup(bundle.appID, country: preferredCountry)
                         }
-                        let dl = try await session.descriptor(
-                            app: appObj,
-                            externalVersionID: versionID,
-                            acquireFreeLicense: true
-                        )
-                        resolvedStoreApp = appObj
-                        descriptor = dl
-                    } catch {
-                        if let storeErr = error as? StoreError, storeErr == .unavailable || storeErr == .http(404) {
-                            let result = try await session.inspectDeleted(
-                                appID: bundle.appID,
+                        do {
+                            let dl = try await session.descriptor(
+                                app: appObj,
                                 externalVersionID: versionID,
-                                expectedBundleID: expectedBundle
+                                acquireFreeLicense: false
                             )
-                            resolvedStoreApp = result.app
-                            descriptor = result.download
-                        } else {
-                            throw error
+                            resolvedStoreApp = appObj
+                            descriptor = dl
+                        } catch let err as StoreError where err == .licenseRequired {
+                            downloadDetailText = "Добавление бесплатной лицензии на аккаунт…"
+                            try await session.acquireFreeLicense(
+                                appID: bundle.appID,
+                                country: preferredCountry,
+                                skipLookup: knownFree
+                            )
+                            sessionNeedsRefreshForPurchase = false
+                            let dl = try await session.descriptor(
+                                app: appObj,
+                                externalVersionID: versionID,
+                                acquireFreeLicense: false
+                            )
+                            resolvedStoreApp = appObj
+                            descriptor = dl
                         }
+                    } catch let storeErr as StoreError where storeErr == .unavailable || storeErr == .http(404) {
+                        let result = try await session.inspectDeleted(
+                            appID: bundle.appID,
+                            externalVersionID: versionID,
+                            expectedBundleID: expectedBundle
+                        )
+                        resolvedStoreApp = result.app
+                        descriptor = result.download
                     }
                 }
 
-                // Mark as owned now that Apple granted a download descriptor!
                 if let dsid = activeAccount?.dsid, !dsid.isEmpty {
                     catalogService.recordAccountOwnership(appID: bundle.appID, status: .owned, dsid: dsid)
                     applyAccountStatusUpdates([bundle.appID: .owned])
@@ -1365,6 +1475,12 @@ final class VaultController: ObservableObject {
             } catch is CancellationError {
                 downloadDetailText = "Загрузка отменена"
                 log(.warning, category: "IPA", "Загрузка отменена")
+            } catch let storeErr as StoreError where storeErr == .sessionExpired {
+                sessionNeedsRefreshForPurchase = true
+                let msg = "Токен Apple ID истёк — обновите вход на вкладке «Вход» и повторите."
+                extractorErrorText = msg
+                downloadDetailText = "Сессия истекла"
+                log(.error, category: "IPA", msg)
             } catch {
                 let isLicense = (error as? StoreError) == .licenseRequired
                 let msg = isLicense
@@ -1401,7 +1517,7 @@ final class VaultController: ObservableObject {
         let country = searchCountry
         isSearching = true
         searchTask = Task {
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            try? await Task.sleep(nanoseconds: 220_000_000)
             guard !Task.isCancelled else { return }
             guard let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
                   let url = URL(string: "https://itunes.apple.com/search?term=\(encoded)&country=\(country)&entity=software&limit=30") else {

@@ -108,10 +108,12 @@ struct PopularAppsView: View {
                             }()
                             PopularAppRowView(
                                 entry: entry,
-                                mappedVersionID: mappedVersionID
-                            ) {
-                                controller.openCuratedApp(entry, externalVersionID: mappedVersionID)
-                            }
+                                mappedVersionID: mappedVersionID,
+                                onTap: {
+                                    controller.openCuratedApp(entry, externalVersionID: mappedVersionID)
+                                }
+                            )
+                            .equatable()
                         }
                     }
                 }
@@ -220,15 +222,27 @@ struct PopularAppsView: View {
                         }
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.red)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                     }
                     ProgressView(value: controller.accountCheckProgress)
                         .tint(.green)
                 }
             } else if !controller.accountCheckStatusText.isEmpty {
-                Text(controller.accountCheckStatusText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                HStack(spacing: 8) {
+                    Text(controller.accountCheckStatusText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    if controller.sessionNeedsRefreshForPurchase {
+                        Button("Обновить вход") {
+                            controller.prepareReLoginForPurchase()
+                        }
+                        .buttonStyle(LiquidGlassCapsuleButtonStyle(tint: .orange))
+                    }
+                }
             }
 
             if controller.isCheckingAvailability || controller.isSyncingPopularList {
@@ -247,6 +261,9 @@ struct PopularAppsView: View {
                             }
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.red)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
                         }
                     }
                     if controller.isCheckingAvailability {
@@ -365,6 +382,8 @@ struct PopularAppsView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
+                            .padding(6)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -521,11 +540,15 @@ struct PopularAppsView: View {
     }
 }
 
-// MARK: - Isolated Lightweight Row Subview (Fast SwiftUI Diffing)
-private struct PopularAppRowView: View {
+// MARK: - Isolated Lightweight Equatable Row Subview (120fps Diffing & Full-Card Tap Target)
+private struct PopularAppRowView: View, Equatable {
     let entry: CuratedAppEntry
     let mappedVersionID: String
     let onTap: () -> Void
+
+    static func == (lhs: PopularAppRowView, rhs: PopularAppRowView) -> Bool {
+        lhs.entry == rhs.entry && lhs.mappedVersionID == rhs.mappedVersionID
+    }
 
     var body: some View {
         Button(action: onTap) {
@@ -596,9 +619,8 @@ private struct PopularAppRowView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
-            .contentShape(Rectangle())
+            .liquidGlassCard(cornerRadius: 18, padding: 11)
         }
-        .buttonStyle(.plain)
-        .liquidGlassCard(cornerRadius: 18, padding: 11)
+        .buttonStyle(LiquidGlassCardButtonStyle(cornerRadius: 18))
     }
 }

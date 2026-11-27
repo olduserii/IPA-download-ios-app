@@ -31,7 +31,6 @@ struct LiquidGlassNavigationBarModifier: ViewModifier {
     func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            // Native iOS 26 renders floating interactive Liquid Glass toolbar buttons automatically
             content
         } else {
             content.toolbarBackground(.ultraThinMaterial, for: .navigationBar)
@@ -138,7 +137,7 @@ extension View {
     }
 }
 
-// MARK: - Minimalist Transparent Glass Badge & Interactive Filter Chip
+// MARK: - Minimalist Transparent Glass Badge & Full-Area Tappable Interactive Filter Chip
 struct LiquidGlassBadge: View {
     @Environment(\.colorScheme) private var colorScheme
     let text: String
@@ -148,7 +147,7 @@ struct LiquidGlassBadge: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            if let icon = icon {
+            if let icon {
                 Image(systemName: icon)
                     .font(.system(size: 9, weight: .semibold))
             }
@@ -175,6 +174,16 @@ struct LiquidGlassBadge: View {
     }
 }
 
+struct LiquidGlassChipButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed ? 0.80 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
 struct LiquidGlassFilterChip: View {
     @Environment(\.colorScheme) private var colorScheme
     let title: String
@@ -186,22 +195,24 @@ struct LiquidGlassFilterChip: View {
 
     var body: some View {
         let label = HStack(spacing: 5) {
-            if let icon = icon {
+            if let icon {
                 Image(systemName: icon)
                     .font(.system(size: 11, weight: .semibold))
             }
             Text(title)
                 .font(.caption.weight(.semibold))
                 .lineLimit(1)
-            if let count = count {
+            if let count {
                 Text("\(count)")
                     .font(.caption2.monospacedDigit().weight(.semibold))
                     .foregroundStyle(isSelected ? Color.white.opacity(0.92) : Color.secondary)
             }
         }
         .foregroundStyle(isSelected ? Color.white : Color.primary)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7.5)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8)
+        .frame(minHeight: 34)
+        .contentShape(Capsule())
 
         Button(action: action) {
             #if compiler(>=6.2)
@@ -211,6 +222,7 @@ struct LiquidGlassFilterChip: View {
                     : Glass.regular.interactive()
                 label
                     .glassEffect(chipGlass, in: Capsule())
+                    .contentShape(Capsule())
             } else {
                 fallbackChip(label)
             }
@@ -218,7 +230,7 @@ struct LiquidGlassFilterChip: View {
             fallbackChip(label)
             #endif
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LiquidGlassChipButtonStyle())
     }
 
     private func fallbackChip<V: View>(_ label: V) -> some View {
@@ -241,10 +253,11 @@ struct LiquidGlassFilterChip: View {
                     lineWidth: 0.75
                 )
             }
+            .contentShape(Capsule())
     }
 }
 
-// MARK: - Native Interactive iOS 26 Liquid Glass Buttons
+// MARK: - Full-Area Edge-to-Edge Tappable Interactive Liquid Glass Buttons
 struct LiquidGlassPrimaryButtonStyle: ButtonStyle {
     var tint: Color = .blue
 
@@ -256,15 +269,17 @@ struct LiquidGlassPrimaryButtonStyle: ButtonStyle {
             .lineLimit(1)
             .minimumScaleFactor(0.82)
             .foregroundStyle(.white)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(shape)
 
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             base
                 .glassEffect(Glass.regular.tint(tint).interactive(), in: shape)
-                .opacity(configuration.isPressed ? 0.88 : 1.0)
+                .contentShape(shape)
+                .opacity(configuration.isPressed ? 0.86 : 1.0)
         } else {
             fallbackBody(base, shape: shape, isPressed: configuration.isPressed)
         }
@@ -290,6 +305,7 @@ struct LiquidGlassPrimaryButtonStyle: ButtonStyle {
             .overlay {
                 shape.strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75)
             }
+            .contentShape(shape)
             .opacity(isPressed ? 0.82 : 1.0)
             .scaleEffect(isPressed ? 0.98 : 1.0)
             .animation(.easeOut(duration: 0.14), value: isPressed)
@@ -308,15 +324,17 @@ struct LiquidGlassSecondaryButtonStyle: ButtonStyle {
             .lineLimit(1)
             .minimumScaleFactor(0.82)
             .foregroundStyle(tint)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(shape)
 
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             base
                 .glassEffect(Glass.regular.interactive(), in: shape)
-                .opacity(configuration.isPressed ? 0.85 : 1.0)
+                .contentShape(shape)
+                .opacity(configuration.isPressed ? 0.84 : 1.0)
         } else {
             fallbackBody(base, shape: shape, isPressed: configuration.isPressed)
         }
@@ -339,9 +357,63 @@ struct LiquidGlassSecondaryButtonStyle: ButtonStyle {
                     lineWidth: 0.75
                 )
             }
+            .contentShape(shape)
             .opacity(isPressed ? 0.78 : 1.0)
             .scaleEffect(isPressed ? 0.98 : 1.0)
             .animation(.easeOut(duration: 0.14), value: isPressed)
+    }
+}
+
+/// Full-capsule tappable action button (e.g., version "Скачать" pills)
+struct LiquidGlassCapsuleButtonStyle: ButtonStyle {
+    var tint: Color = .blue
+
+    @ViewBuilder
+    func makeBody(configuration: Configuration) -> some View {
+        let base = configuration.label
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .frame(minHeight: 34)
+            .contentShape(Capsule())
+
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            base
+                .glassEffect(Glass.regular.tint(tint).interactive(), in: Capsule())
+                .contentShape(Capsule())
+                .opacity(configuration.isPressed ? 0.84 : 1.0)
+        } else {
+            base
+                .background(Capsule().fill(tint))
+                .contentShape(Capsule())
+                .opacity(configuration.isPressed ? 0.80 : 1.0)
+                .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        }
+        #else
+        base
+            .background(Capsule().fill(tint))
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed ? 0.80 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.96 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        #endif
+    }
+}
+
+/// Edge-to-edge tappable glass row card style (fixes taps near card padding/edges)
+struct LiquidGlassCardButtonStyle: ButtonStyle {
+    var cornerRadius: CGFloat = 18
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        configuration.label
+            .contentShape(shape)
+            .opacity(configuration.isPressed ? 0.82 : 1.0)
+            .scaleEffect(configuration.isPressed ? 0.985 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
@@ -367,6 +439,8 @@ struct LiquidGlassInputRow<Content: View>: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+        .frame(minHeight: 44)
+        .contentShape(shape)
 
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
@@ -417,7 +491,7 @@ final class AppIconPipeline {
 
         let config = URLSessionConfiguration.default
         config.urlCache = nil
-        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForRequest = 10
         config.httpMaximumConnectionsPerHost = 6
         session = URLSession(configuration: config)
     }
@@ -462,12 +536,12 @@ final class AppIconPipeline {
             defer { lock.unlock() }
             return inFlight[urlString]
         }()
-        if let existingTask = existingTask {
+        if let existingTask {
             return await existingTask.value
         }
 
         let task = Task.detached(priority: .utility) { [weak self] () -> UIImage? in
-            guard let self = self else { return nil }
+            guard let self else { return nil }
             let fileURL = self.diskFileURL(for: urlString)
             if let diskData = try? Data(contentsOf: fileURL),
                let img = Self.downsample(data: diskData) {
@@ -519,7 +593,7 @@ struct AppIconView: View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let currentImage: UIImage? = {
             if let loaded = loadedImage { return loaded }
-            if let urlString = urlString {
+            if let urlString {
                 return AppIconPipeline.shared.cachedMemoryImage(for: urlString)
             }
             return nil
@@ -552,7 +626,7 @@ struct AppIconView: View {
             }
         }
         .task(id: urlString) {
-            guard let urlString = urlString, !urlString.isEmpty else {
+            guard let urlString, !urlString.isEmpty else {
                 loadedImage = nil
                 return
             }

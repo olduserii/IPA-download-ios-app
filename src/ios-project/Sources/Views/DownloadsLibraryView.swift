@@ -97,19 +97,19 @@ struct DownloadsLibraryView: View {
                 } label: {
                     Image(systemName: "trash.fill")
                         .font(.subheadline)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
+                        .frame(minWidth: 46, minHeight: 44)
                         .background(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .fill(Color.red.opacity(0.18))
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .strokeBorder(Color.red.opacity(0.40), lineWidth: 0.9)
                         )
                         .foregroundStyle(.red)
+                        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LiquidGlassCardButtonStyle(cornerRadius: 14))
             }
         }
         .liquidGlassCard(cornerRadius: 22, tint: record.isDeletedDirect ? .red : .clear, padding: 14)

@@ -22,6 +22,9 @@ struct AccountAnisetteView: View {
             .navigationTitle("Аккаунт и Anisette")
             .navigationBarTitleDisplayMode(.inline)
             .liquidGlassNavigationBar()
+            .task {
+                controller.prewarmLoginSessionIfNeeded()
+            }
         }
     }
 
@@ -39,7 +42,7 @@ struct AccountAnisetteView: View {
                 )
             }
 
-            if controller.isAuthenticated, let account = controller.activeAccount {
+            if controller.isAuthenticated && !controller.sessionNeedsRefreshForPurchase, let account = controller.activeAccount {
                 VStack(alignment: .leading, spacing: 8) {
                     infoRow(label: "Apple ID", value: account.email)
                     infoRow(label: "Storefront", value: account.storefront)
@@ -53,12 +56,23 @@ struct AccountAnisetteView: View {
                         .fill(Color.primary.opacity(0.06))
                 )
 
-                Button(role: .destructive) {
-                    controller.signOut()
-                } label: {
-                    Label("Выйти из аккаунта", systemImage: "rectangle.portrait.and.arrow.right")
+                LiquidGlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        Button {
+                            controller.prepareReLoginForPurchase()
+                        } label: {
+                            Label("Обновить вход", systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .blue))
+
+                        Button(role: .destructive) {
+                            controller.signOut()
+                        } label: {
+                            Label("Выйти", systemImage: "rectangle.portrait.and.arrow.right")
+                        }
+                        .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .red))
+                    }
                 }
-                .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .red))
             } else {
                 LiquidGlassInputRow(icon: "envelope.fill") {
                     TextField("Apple ID (email)", text: $controller.appleId)
@@ -83,6 +97,8 @@ struct AccountAnisetteView: View {
                     } label: {
                         Image(systemName: showPassword ? "eye.slash" : "eye")
                             .foregroundStyle(.secondary)
+                            .padding(6)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -127,6 +143,11 @@ struct AccountAnisetteView: View {
                         controller.resetTwoFactor()
                     }
                     .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .red))
+                } else if controller.isAuthenticated && controller.sessionNeedsRefreshForPurchase {
+                    Button("Отмена") {
+                        controller.sessionNeedsRefreshForPurchase = false
+                    }
+                    .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .secondary))
                 }
             }
 
@@ -223,13 +244,20 @@ struct AccountAnisetteView: View {
                     } label: {
                         Image(systemName: "doc.on.doc")
                             .font(.subheadline)
+                            .padding(8)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                     Button(role: .destructive) {
                         controller.logs.removeAll()
                     } label: {
                         Image(systemName: "trash")
                             .font(.subheadline)
+                            .foregroundStyle(.red)
+                            .padding(8)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
             }
 

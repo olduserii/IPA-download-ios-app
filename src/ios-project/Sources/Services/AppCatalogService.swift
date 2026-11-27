@@ -1,6 +1,6 @@
 import Foundation
 
-final class AppCatalogService {
+final class AppCatalogService: @unchecked Sendable {
     static let officialAppsListURL = URL(
         string: "https://raw.githubusercontent.com/kda2495/IPA_Downloader/refs/heads/main/Files/AppsList.txt"
     )!
@@ -41,11 +41,15 @@ final class AppCatalogService {
 
     private let session: URLSession
     private let fm = FileManager.default
+    private let cacheLock = NSLock()
+    private let ioQueue = DispatchQueue(label: "com.ipamanage.app.catalog.io", qos: .utility)
+    private var memoryMetadataCache: [String: CachedAppMetadata]?
+    private var memoryAccountCaches: [String: [String: AccountOwnershipStatus]] = [:]
 
     init() {
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 30
+        config.timeoutIntervalForRequest = 12
+        config.timeoutIntervalForResource = 25
         config.waitsForConnectivity = false
         self.session = URLSession(configuration: config)
     }
@@ -111,8 +115,7 @@ final class AppCatalogService {
     }
 
     func loadCustomList() -> [CuratedAppEntry] {
-        let raw = loadCustomListRawText()
-        return applyCachedMetadata(to: AppsListParser.parse(raw))
+        applyCachedMetadata(to: AppsListParser.parse(loadCustomListRawText()))
     }
 
     func saveCustomListRawText(_ text: String) throws -> [CuratedAppEntry] {
@@ -121,18 +124,42 @@ final class AppCatalogService {
         return applyCachedMetadata(to: AppsListParser.parse(cleaned))
     }
 
-    // MARK: - Metadata & Icon Cache
+    // MARK: - In-Memory + Async-Disk Metadata & Icon Cache
     func loadMetadataCache() -> [String: CachedAppMetadata] {
-        guard let data = try? Data(contentsOf: metadataCacheURL),
-              let decoded = try? JSONDecoder().decode([String: CachedAppMetadata].self, from: data) else {
-            return [:]
+        cacheLock.lock()
+        if let cached = memoryMetadataCache {
+            cacheLock.unlock()
+            return cached
         }
-        return decoded
+        cacheLock.unlock()
+
+        let decoded: [String: CachedAppMetadata]
+        if let data = try? Data(contentsOf: metadataCacheURL),
+           let loaded = try? JSONDecoder().decode([String: CachedAppMetadata].self, from: data) {
+            decoded = loaded
+        } else {
+            decoded = [:]
+        }
+
+        cacheLock.lock()
+        if memoryMetadataCache == nil {
+            memoryMetadataCache = decoded
+        }
+        let snapshot = memoryMetadataCache ?? decoded
+        cacheLock.unlock()
+        return snapshot
     }
 
     func saveMetadataCache(_ cache: [String: CachedAppMetadata]) {
-        if let data = try? JSONEncoder().encode(cache) {
-            try? data.write(to: metadataCacheURL, options: .atomic)
+        cacheLock.lock()
+        memoryMetadataCache = cache
+        cacheLock.unlock()
+
+        let url = metadataCacheURL
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(cache) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 
@@ -147,15 +174,9 @@ final class AppCatalogService {
             storeVersion: nil,
             updatedAt: Date()
         )
-        if let iconURL = iconURL, !iconURL.isEmpty {
-            current.iconURL = iconURL
-        }
-        if let bundleID = bundleID, !bundleID.isEmpty {
-            current.bundleID = bundleID
-        }
-        if let status = status, status != .unchecked {
-            current.status = status
-        }
+        if let iconURL, !iconURL.isEmpty { current.iconURL = iconURL }
+        if let bundleID, !bundleID.isEmpty { current.bundleID = bundleID }
+        if let status, status != .unchecked { current.status = status }
         current.updatedAt = Date()
         cache[appID] = current
         saveMetadataCache(cache)
@@ -187,24 +208,48 @@ final class AppCatalogService {
     }
 
     func loadAccountOwnershipCache(dsid: String) -> [String: AccountOwnershipStatus] {
-        let url = accountOwnershipCacheURL(dsid: dsid)
-        guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode([String: AccountOwnershipStatus].self, from: data) else {
-            return [:]
+        cacheLock.lock()
+        if let cached = memoryAccountCaches[dsid] {
+            cacheLock.unlock()
+            return cached
         }
-        return decoded
+        cacheLock.unlock()
+
+        let url = accountOwnershipCacheURL(dsid: dsid)
+        let decoded: [String: AccountOwnershipStatus]
+        if let data = try? Data(contentsOf: url),
+           let loaded = try? JSONDecoder().decode([String: AccountOwnershipStatus].self, from: data) {
+            decoded = loaded
+        } else {
+            decoded = [:]
+        }
+
+        cacheLock.lock()
+        if memoryAccountCaches[dsid] == nil {
+            memoryAccountCaches[dsid] = decoded
+        }
+        let snapshot = memoryAccountCaches[dsid] ?? decoded
+        cacheLock.unlock()
+        return snapshot
     }
 
     func saveAccountOwnershipCache(_ cache: [String: AccountOwnershipStatus], dsid: String) {
+        cacheLock.lock()
+        memoryAccountCaches[dsid] = cache
+        cacheLock.unlock()
+
         let url = accountOwnershipCacheURL(dsid: dsid)
-        if let data = try? JSONEncoder().encode(cache) {
-            try? data.write(to: url, options: .atomic)
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(cache) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 
     func recordAccountOwnership(appID: String, status: AccountOwnershipStatus, dsid: String) {
         guard status == .owned || status == .notOwned || status == .unavailable else { return }
         var cache = loadAccountOwnershipCache(dsid: dsid)
+        guard cache[appID] != status else { return }
         cache[appID] = status
         saveAccountOwnershipCache(cache, dsid: dsid)
     }
@@ -237,16 +282,7 @@ final class AppCatalogService {
 
             for id in batch {
                 if let item = ruResults[id] {
-                    let meta = CachedAppMetadata(
-                        appID: id,
-                        status: .availableRU,
-                        iconURL: item.bestIconURL ?? cache[id]?.iconURL,
-                        bundleID: item.bundleId ?? cache[id]?.bundleID,
-                        artistName: item.artistName ?? cache[id]?.artistName,
-                        storeVersion: item.version ?? cache[id]?.storeVersion,
-                        updatedAt: Date()
-                    )
-                    batchUpdates[id] = meta
+                    batchUpdates[id] = makeMetadata(appID: id, status: .availableRU, item: item, fallback: cache[id])
                 } else {
                     missingInRU.append(id)
                 }
@@ -256,27 +292,9 @@ final class AppCatalogService {
                 let usResults = await lookupBatch(ids: missingInRU, country: "us")
                 for id in missingInRU {
                     if let item = usResults[id] {
-                        let meta = CachedAppMetadata(
-                            appID: id,
-                            status: .deletedInRUAvailableUS,
-                            iconURL: item.bestIconURL ?? cache[id]?.iconURL,
-                            bundleID: item.bundleId ?? cache[id]?.bundleID,
-                            artistName: item.artistName ?? cache[id]?.artistName,
-                            storeVersion: item.version ?? cache[id]?.storeVersion,
-                            updatedAt: Date()
-                        )
-                        batchUpdates[id] = meta
+                        batchUpdates[id] = makeMetadata(appID: id, status: .deletedInRUAvailableUS, item: item, fallback: cache[id])
                     } else {
-                        let meta = CachedAppMetadata(
-                            appID: id,
-                            status: .deletedGlobally,
-                            iconURL: cache[id]?.iconURL,
-                            bundleID: cache[id]?.bundleID,
-                            artistName: cache[id]?.artistName,
-                            storeVersion: cache[id]?.storeVersion,
-                            updatedAt: Date()
-                        )
-                        batchUpdates[id] = meta
+                        batchUpdates[id] = makeMetadata(appID: id, status: .deletedGlobally, item: nil, fallback: cache[id])
                     }
                 }
             }
@@ -294,134 +312,82 @@ final class AppCatalogService {
     }
 
     func lookupSingleStatus(appID: String) async -> CachedAppMetadata {
-        let existing = loadMetadataCache()[appID]
-        let ru = await lookupBatch(ids: [appID], country: "ru")
-        if let item = ru[appID] {
-            let meta = CachedAppMetadata(
-                appID: appID,
-                status: .availableRU,
-                iconURL: item.bestIconURL ?? existing?.iconURL,
-                bundleID: item.bundleId ?? existing?.bundleID,
-                artistName: item.artistName ?? existing?.artistName,
-                storeVersion: item.version ?? existing?.storeVersion,
-                updatedAt: Date()
-            )
-            var cache = loadMetadataCache()
-            cache[appID] = meta
-            saveMetadataCache(cache)
-            return meta
-        }
-
-        let us = await lookupBatch(ids: [appID], country: "us")
-        if let item = us[appID] {
-            let meta = CachedAppMetadata(
-                appID: appID,
-                status: .deletedInRUAvailableUS,
-                iconURL: item.bestIconURL ?? existing?.iconURL,
-                bundleID: item.bundleId ?? existing?.bundleID,
-                artistName: item.artistName ?? existing?.artistName,
-                storeVersion: item.version ?? existing?.storeVersion,
-                updatedAt: Date()
-            )
-            var cache = loadMetadataCache()
-            cache[appID] = meta
-            saveMetadataCache(cache)
-            return meta
-        }
-
-        let meta = CachedAppMetadata(
-            appID: appID,
-            status: .deletedGlobally,
-            iconURL: existing?.iconURL,
-            bundleID: existing?.bundleID,
-            artistName: existing?.artistName,
-            storeVersion: existing?.storeVersion,
-            updatedAt: Date()
-        )
-        var cache = loadMetadataCache()
-        cache[appID] = meta
-        saveMetadataCache(cache)
-        return meta
+        await lookupStoreItem(appID: appID).meta
     }
 
     /// Returns full iTunes lookup item (RU -> US) + availability status so unowned apps can still be inspected.
     func lookupStoreItem(appID: String) async -> (item: ITunesSearchItem?, meta: CachedAppMetadata) {
-        let existing = loadMetadataCache()[appID]
-        let ru = await lookupBatch(ids: [appID], country: "ru")
-        if let item = ru[appID] {
-            let meta = CachedAppMetadata(
-                appID: appID,
-                status: .availableRU,
-                iconURL: item.bestIconURL ?? existing?.iconURL,
-                bundleID: item.bundleId ?? existing?.bundleID,
-                artistName: item.artistName ?? existing?.artistName,
-                storeVersion: item.version ?? existing?.storeVersion,
-                updatedAt: Date()
-            )
-            var cache = loadMetadataCache()
-            cache[appID] = meta
-            saveMetadataCache(cache)
-            return (item, meta)
-        }
-
-        let us = await lookupBatch(ids: [appID], country: "us")
-        if let item = us[appID] {
-            let meta = CachedAppMetadata(
-                appID: appID,
-                status: .deletedInRUAvailableUS,
-                iconURL: item.bestIconURL ?? existing?.iconURL,
-                bundleID: item.bundleId ?? existing?.bundleID,
-                artistName: item.artistName ?? existing?.artistName,
-                storeVersion: item.version ?? existing?.storeVersion,
-                updatedAt: Date()
-            )
-            var cache = loadMetadataCache()
-            cache[appID] = meta
-            saveMetadataCache(cache)
-            return (item, meta)
-        }
-
-        let meta = CachedAppMetadata(
-            appID: appID,
-            status: .deletedGlobally,
-            iconURL: existing?.iconURL,
-            bundleID: existing?.bundleID,
-            artistName: existing?.artistName,
-            storeVersion: existing?.storeVersion,
-            updatedAt: Date()
-        )
         var cache = loadMetadataCache()
+        let existing = cache[appID]
+
+        if let item = await lookupBatch(ids: [appID], country: "ru")[appID] {
+            let meta = makeMetadata(appID: appID, status: .availableRU, item: item, fallback: existing)
+            cache[appID] = meta
+            saveMetadataCache(cache)
+            return (item, meta)
+        }
+
+        if let item = await lookupBatch(ids: [appID], country: "us")[appID] {
+            let meta = makeMetadata(appID: appID, status: .deletedInRUAvailableUS, item: item, fallback: existing)
+            cache[appID] = meta
+            saveMetadataCache(cache)
+            return (item, meta)
+        }
+
+        let meta = makeMetadata(appID: appID, status: .deletedGlobally, item: nil, fallback: existing)
         cache[appID] = meta
         saveMetadataCache(cache)
         return (nil, meta)
     }
 
-    /// Fetches public historical External Version IDs (works even when the app is NOT purchased on the Apple ID).
+    private func makeMetadata(
+        appID: String,
+        status: AppAvailabilityStatus,
+        item: ITunesSearchItem?,
+        fallback: CachedAppMetadata?
+    ) -> CachedAppMetadata {
+        CachedAppMetadata(
+            appID: appID,
+            status: status,
+            iconURL: item?.bestIconURL ?? fallback?.iconURL,
+            bundleID: item?.bundleId ?? fallback?.bundleID,
+            artistName: item?.artistName ?? fallback?.artistName,
+            storeVersion: item?.version ?? fallback?.storeVersion,
+            updatedAt: Date()
+        )
+    }
+
+    /// Races public historical External Version ID endpoints concurrently (<= 4.5s) so opening apps feels instant.
     func fetchPublicVersionHistory(appID: String) async -> [AppVersionEntry] {
         let endpoints = [
             "https://apis.bilin.eu.org/history/\(appID)",
             "https://api.timbrd.com/apple/app-version/index.php?id=\(appID)"
         ]
-
-        for endpoint in endpoints {
-            guard let url = URL(string: endpoint) else { continue }
-            var req = URLRequest(url: url)
-            req.timeoutInterval = 8
-            req.cachePolicy = .reloadIgnoringLocalCacheData
-            do {
-                let (data, response) = try await session.data(for: req)
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                    continue
+        return await withTaskGroup(of: [AppVersionEntry].self) { group in
+            for endpoint in endpoints {
+                guard let url = URL(string: endpoint) else { continue }
+                group.addTask { [session] in
+                    var req = URLRequest(url: url)
+                    req.timeoutInterval = 4.5
+                    req.cachePolicy = .reloadIgnoringLocalCacheData
+                    do {
+                        let (data, response) = try await session.data(for: req)
+                        guard let http = response as? HTTPURLResponse,
+                              (200..<300).contains(http.statusCode) else {
+                            return []
+                        }
+                        return Self.parsePublicHistoryJSON(data)
+                    } catch {
+                        return []
+                    }
                 }
-                let parsed = Self.parsePublicHistoryJSON(data)
-                if !parsed.isEmpty {
-                    return parsed
-                }
-            } catch {
-                continue
             }
+            for await entries in group where !entries.isEmpty {
+                group.cancelAll()
+                return entries
+            }
+            return []
         }
-        return []
     }
 
     private static func parsePublicHistoryJSON(_ data: Data) -> [AppVersionEntry] {

@@ -294,10 +294,14 @@ struct VaultLogEntry: Identifiable {
     let category: String
     let message: String
 
-    var formattedTime: String {
+    private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss"
-        return formatter.string(from: timestamp)
+        return formatter
+    }()
+
+    var formattedTime: String {
+        Self.timeFormatter.string(from: timestamp)
     }
 }
 

@@ -80,10 +80,9 @@ struct CatalogSearchView: View {
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(.tertiary)
                                 }
-                                .contentShape(Rectangle())
+                                .liquidGlassCard(cornerRadius: 20, padding: 12)
                             }
-                            .buttonStyle(.plain)
-                            .liquidGlassCard(cornerRadius: 20, padding: 12)
+                            .buttonStyle(LiquidGlassCardButtonStyle(cornerRadius: 20))
                         }
                     }
                 }
@@ -118,6 +117,8 @@ struct CatalogSearchView: View {
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
+                            .padding(6)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
