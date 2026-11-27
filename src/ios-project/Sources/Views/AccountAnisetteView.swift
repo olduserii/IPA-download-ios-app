@@ -7,29 +7,27 @@ struct AccountAnisetteView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                LiquidGlassBackground()
-
-                ScrollView {
-                    VStack(spacing: 16) {
-                        appleIDCard
-                        sideStoreAnisetteCard
-                        diagnosticLogsCard
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 8)
-                    .padding(.bottom, 28)
+            ScrollView {
+                VStack(spacing: 14) {
+                    appleIDCard
+                    sideStoreAnisetteCard
+                    diagnosticLogsCard
                 }
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+                .padding(.bottom, 96)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .liquidGlassScreenBackground()
             .navigationTitle("Аккаунт и Anisette")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         }
     }
 
     // MARK: - Apple ID Login Card
     private var appleIDCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
             HStack {
                 Label("Вход в Apple ID", systemImage: "person.badge.key.fill")
                     .font(.headline)
@@ -52,7 +50,7 @@ struct AccountAnisetteView: View {
                 .padding(12)
                 .background(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.primary.opacity(0.05))
+                        .fill(Color.primary.opacity(0.06))
                 )
 
                 Button(role: .destructive) {
@@ -113,7 +111,7 @@ struct AccountAnisetteView: View {
                         } else {
                             Image(systemName: controller.requires2FA ? "checkmark.shield.fill" : "key.fill")
                         }
-                        Text(controller.requires2FA ? "Подтвердить 2FA и войти" : "Войти в Apple ID")
+                        Text(controller.requires2FA ? "Подтвердить 2FA" : "Войти в Apple ID")
                     }
                 }
                 .buttonStyle(LiquidGlassPrimaryButtonStyle(tint: .blue))
@@ -125,7 +123,7 @@ struct AccountAnisetteView: View {
                 )
 
                 if controller.requires2FA {
-                    Button("Сбросить 2FA и начать заново", role: .destructive) {
+                    Button("Сбросить 2FA", role: .destructive) {
                         controller.resetTwoFactor()
                     }
                     .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .red))
@@ -139,19 +137,19 @@ struct AccountAnisetteView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
-        .liquidGlassCard(cornerRadius: 24, tint: controller.isAuthenticated ? .green : .blue, padding: 16)
+        .liquidGlassCard(cornerRadius: 22, tint: controller.isAuthenticated ? .green : .blue, padding: 14)
     }
 
     // MARK: - SideStore Anisette Card
     private var sideStoreAnisetteCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
             HStack {
                 Label("SideStore Anisette", systemImage: "bolt.shield.fill")
                     .font(.headline)
                 Spacer()
                 LiquidGlassBadge(
                     text: controller.useSideStoreAnisette ? "Anisette + SAP" : "Только SAP",
-                    tint: controller.useSideStoreAnisette ? .teal : .gray
+                    tint: controller.useSideStoreAnisette ? .cyan : .gray
                 )
             }
 
@@ -173,13 +171,13 @@ struct AccountAnisetteView: View {
             }
 
             LiquidGlassInputRow(icon: "link") {
-                TextField("Свой URL Anisette (https://… необязательно)", text: $controller.customAnisetteURL)
+                TextField("Свой URL Anisette (необязательно)", text: $controller.customAnisetteURL)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
             }
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button {
                     controller.testSideStoreAnisette()
                 } label: {
@@ -198,7 +196,7 @@ struct AccountAnisetteView: View {
                 Button {
                     Task { await controller.refreshAnisetteServers() }
                 } label: {
-                    Label("Список SideStore", systemImage: "arrow.triangle.2.circlepath")
+                    Label("Обновить", systemImage: "arrow.triangle.2.circlepath")
                 }
                 .buttonStyle(LiquidGlassSecondaryButtonStyle(tint: .primary))
             }
@@ -207,7 +205,7 @@ struct AccountAnisetteView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .liquidGlassCard(cornerRadius: 24, tint: .teal, padding: 16)
+        .liquidGlassCard(cornerRadius: 22, tint: .teal, padding: 14)
     }
 
     // MARK: - Redacted Diagnostic Logs Card
@@ -257,13 +255,13 @@ struct AccountAnisetteView: View {
                         .padding(8)
                         .background(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.primary.opacity(0.04))
+                                .fill(Color.primary.opacity(0.05))
                         )
                     }
                 }
             }
         }
-        .liquidGlassCard(cornerRadius: 24, padding: 16)
+        .liquidGlassCard(cornerRadius: 22, padding: 14)
     }
 
     private func infoRow(label: String, value: String) -> some View {
@@ -274,6 +272,7 @@ struct AccountAnisetteView: View {
             Spacer()
             Text(value)
                 .font(.caption.monospaced().weight(.semibold))
+                .lineLimit(1)
         }
     }
 

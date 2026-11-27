@@ -5,6 +5,32 @@ final class AppCatalogService {
         string: "https://raw.githubusercontent.com/kda2495/IPA_Downloader/refs/heads/main/Files/AppsList.txt"
     )!
 
+    /// 20 основных RU-приложений и банков (все ID сверены с AppsList.txt)
+    static let ruTopDefinitions: [(id: String, name: String)] = [
+        ("492224193", "СберБанк Онлайн (Оригинал)"),
+        ("455652438", "Тинькофф / Т-Банк (Оригинал)"),
+        ("353127685", "Альфа-Банк (Оригинал)"),
+        ("1621707689", "ВТБ (Прайм баланс Юником)"),
+        ("6482298042", "Газпромбанк (Спутник)"),
+        ("1208055056", "Совкомбанк (Оригинал)"),
+        ("1184367593", "МТС Банк"),
+        ("1574648369", "СБПэй"),
+        ("481627348", "2ГИС"),
+        ("417281773", "Авито"),
+        ("564177498", "ВКонтакте (VK)"),
+        ("686449807", "Telegram"),
+        ("310633997", "WhatsApp"),
+        ("407804998", "Ozon (Озон)"),
+        ("597880187", "Wildberries"),
+        ("1367959794", "Госуслуги"),
+        ("472650686", "Яндекс Go"),
+        ("313877526", "Яндекс Карты"),
+        ("520797969", "Яндекс Музыка"),
+        ("477718890", "Кинопоиск")
+    ]
+
+    static let ruTopIDSet: Set<String> = Set(ruTopDefinitions.map(\.id))
+
     private let session: URLSession
     private let fm = FileManager.default
 
@@ -32,7 +58,12 @@ final class AppCatalogService {
         documentsDir.appendingPathComponent("app_status_cache.json")
     }
 
-    // MARK: - Popular & Custom .txt List Loading
+    // MARK: - RU Top 20 + Popular & Custom .txt List Loading
+    func loadRUTopList() -> [CuratedAppEntry] {
+        let base = Self.ruTopDefinitions.map { CuratedAppEntry(id: $0.id, name: $0.name) }
+        return applyCachedMetadata(to: base)
+    }
+
     func loadBundledOrCachedPopularList() -> [CuratedAppEntry] {
         if let cached = try? String(contentsOf: cachedPopularListURL, encoding: .utf8) {
             let parsed = AppsListParser.parse(cached)
@@ -47,7 +78,7 @@ final class AppCatalogService {
                 return applyCachedMetadata(to: parsed)
             }
         }
-        return applyCachedMetadata(to: Self.fallbackPopularApps)
+        return loadRUTopList()
     }
 
     func syncPopularListFromGitHub() async throws -> [CuratedAppEntry] {
@@ -145,8 +176,6 @@ final class AppCatalogService {
     }
 
     // MARK: - Fast Batch Deleted-Status & App Icon Checker
-    /// Checks App Store availability in RU first, then US for RU-missing apps.
-    /// Returns updated metadata keyed by appID while streaming chunk updates via onChunk.
     func checkAvailability(
         appIDs: [String],
         chunkSize: Int = 80,
@@ -304,26 +333,15 @@ final class AppCatalogService {
     }
 
     static let defaultCustomListTemplate: String = """
-    # Формат как в IPA_Downloader (AppsListCustom.txt):
+    # Формат IPA_Downloader (AppsListCustom.txt):
     # Название: AppID
     # Или с привязкой версий к iOS:
     # Название: AppID | 15-16=ExternalVersionID | 17=ExternalVersionID
-    Сбербанк Онлайн (Оригинал): 492224193
-    Тинькофф (Оригинал): 455652438
+    СберБанк Онлайн (Оригинал): 492224193
+    Тинькофф / Т-Банк (Оригинал): 455652438
     Альфа-Банк (Оригинал): 353127685
-    ВТБ Онлайн (Оригинал): 1445103468
+    ВТБ (Прайм баланс Юником): 1621707689
     2ГИС: 481627348
     Google: 284815942
     """
-
-    static let fallbackPopularApps: [CuratedAppEntry] = [
-        CuratedAppEntry(id: "492224193", name: "Сбербанк Онлайн (Оригинал)"),
-        CuratedAppEntry(id: "455652438", name: "Тинькофф (Оригинал)"),
-        CuratedAppEntry(id: "353127685", name: "Альфа-Банк (Оригинал)"),
-        CuratedAppEntry(id: "1445103468", name: "ВТБ Онлайн (Оригинал)"),
-        CuratedAppEntry(id: "481627348", name: "2ГИС"),
-        CuratedAppEntry(id: "564177498", name: "ВКонтакте"),
-        CuratedAppEntry(id: "310633997", name: "WhatsApp Messenger"),
-        CuratedAppEntry(id: "686449807", name: "Telegram Messenger")
-    ]
 }

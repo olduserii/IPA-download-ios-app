@@ -3,7 +3,8 @@ import SwiftUI
 import MapleSAP
 
 enum CuratedListSource: String, CaseIterable, Identifiable {
-    case popular = "Популярные"
+    case ruTop = "RU Топ"
+    case popular = "Все .txt"
     case custom = "Свой .txt"
     case byIOS = "По iOS"
 
@@ -71,6 +72,7 @@ final class VaultController: ObservableObject {
     @Published var selectedTab: Int = 0
 
     // MARK: - Popular & .txt Lists (IPA_Downloader compatible)
+    @Published var ruTopApps: [CuratedAppEntry] = []
     @Published var popularApps: [CuratedAppEntry] = []
     @Published var customApps: [CuratedAppEntry] = []
     @Published var customListRawText: String = ""
@@ -158,23 +160,24 @@ final class VaultController: ObservableObject {
         guard !didBootstrap else { return }
         didBootstrap = true
         downloads = DownloadRecord.loadAll()
+        ruTopApps = catalogService.loadRUTopList()
         popularApps = catalogService.loadBundledOrCachedPopularList()
         customListRawText = catalogService.loadCustomListRawText()
         customApps = catalogService.loadCustomList()
         restoreSavedAccount()
 
-        log(.info, category: "List", "Загружено приложений: популярные \(popularApps.count), свой .txt \(customApps.count)")
+        log(.info, category: "List", "Загружено: RU Топ \(ruTopApps.count), AppsList.txt \(popularApps.count), свой .txt \(customApps.count)")
 
         Task {
             await refreshAnisetteServers()
         }
 
-        // Automatically check initial batch of popular + custom apps so icons & deleted badges appear right away
-        let initialUnchecked = (customApps + Array(popularApps.prefix(80)))
+        // Automatically check RU Top 20 + custom .txt + top 60 AppsList immediately
+        let initialUnchecked = (ruTopApps + customApps + Array(popularApps.prefix(60)))
             .filter { $0.status == .unchecked }
             .map(\.id)
         if !initialUnchecked.isEmpty {
-            checkAvailability(appIDs: initialUnchecked, label: "Быстрая проверка популярных")
+            checkAvailability(appIDs: initialUnchecked, label: "Проверка RU Топ и популярных")
         }
     }
 
@@ -254,6 +257,8 @@ final class VaultController: ObservableObject {
     func checkAvailabilityForSource(_ source: CuratedListSource, onlyUnchecked: Bool = false) {
         let items: [CuratedAppEntry]
         switch source {
+        case .ruTop:
+            items = ruTopApps
         case .popular:
             items = popularApps
         case .custom:
@@ -312,6 +317,11 @@ final class VaultController: ObservableObject {
     }
 
     private func markChecking(ids: Set<String>) {
+        for idx in ruTopApps.indices where ids.contains(ruTopApps[idx].id) {
+            if ruTopApps[idx].status == .unchecked {
+                ruTopApps[idx].status = .checking
+            }
+        }
         for idx in popularApps.indices where ids.contains(popularApps[idx].id) {
             if popularApps[idx].status == .unchecked {
                 popularApps[idx].status = .checking
@@ -326,6 +336,15 @@ final class VaultController: ObservableObject {
 
     private func applyMetadataUpdates(_ updates: [String: CachedAppMetadata]) {
         guard !updates.isEmpty else { return }
+        for idx in ruTopApps.indices {
+            if let meta = updates[ruTopApps[idx].id] {
+                ruTopApps[idx].status = meta.status
+                if let icon = meta.iconURL { ruTopApps[idx].iconURL = icon }
+                if let bundle = meta.bundleID { ruTopApps[idx].bundleID = bundle }
+                if let artist = meta.artistName { ruTopApps[idx].artistName = artist }
+                if let ver = meta.storeVersion { ruTopApps[idx].storeVersion = ver }
+            }
+        }
         for idx in popularApps.indices {
             if let meta = updates[popularApps[idx].id] {
                 popularApps[idx].status = meta.status

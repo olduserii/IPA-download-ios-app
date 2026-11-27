@@ -1,128 +1,192 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Ambient Liquid Glass Backdrop (Xcode 16 / iOS 16.4+ compatible)
+// MARK: - Luminous Liquid Glass Backdrop (Bounded via GeometryReader — NEVER expands ScrollView width!)
 struct LiquidGlassBackground: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: colorScheme == .dark
-                    ? [
-                        Color(red: 0.04, green: 0.06, blue: 0.13),
-                        Color(red: 0.06, green: 0.08, blue: 0.18),
-                        Color(red: 0.03, green: 0.05, blue: 0.10)
-                    ]
-                    : [
-                        Color(red: 0.90, green: 0.94, blue: 0.99),
-                        Color(red: 0.95, green: 0.96, blue: 1.00),
-                        Color(red: 0.89, green: 0.93, blue: 0.98)
-                    ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
 
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            Color.cyan.opacity(colorScheme == .dark ? 0.28 : 0.24),
-                            Color.blue.opacity(colorScheme == .dark ? 0.10 : 0.06),
-                            Color.clear
+            ZStack {
+                LinearGradient(
+                    colors: colorScheme == .dark
+                        ? [
+                            Color(red: 0.03, green: 0.07, blue: 0.17),
+                            Color(red: 0.05, green: 0.11, blue: 0.25),
+                            Color(red: 0.07, green: 0.06, blue: 0.20),
+                            Color(red: 0.03, green: 0.05, blue: 0.12)
+                        ]
+                        : [
+                            Color(red: 0.84, green: 0.91, blue: 0.99),
+                            Color(red: 0.92, green: 0.95, blue: 1.00),
+                            Color(red: 0.88, green: 0.90, blue: 0.99),
+                            Color(red: 0.84, green: 0.93, blue: 0.98)
                         ],
-                        center: .center,
-                        startRadius: 10,
-                        endRadius: 240
-                    )
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
                 )
-                .frame(width: 440, height: 440)
-                .offset(x: -130, y: -270)
 
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            Color.indigo.opacity(colorScheme == .dark ? 0.30 : 0.20),
-                            Color.purple.opacity(colorScheme == .dark ? 0.10 : 0.06),
-                            Color.clear
-                        ],
-                        center: .center,
-                        startRadius: 10,
-                        endRadius: 260
+                // Vibrant fluid cyan refraction wave (top-left)
+                Ellipse()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                Color(red: 0.08, green: 0.78, blue: 1.00).opacity(colorScheme == .dark ? 0.55 : 0.45),
+                                Color(red: 0.12, green: 0.45, blue: 0.98).opacity(colorScheme == .dark ? 0.22 : 0.18),
+                                Color.clear
+                            ],
+                            center: .center,
+                            startRadius: 10,
+                            endRadius: w * 0.65
+                        )
                     )
-                )
-                .frame(width: 480, height: 480)
-                .offset(x: 150, y: -40)
+                    .frame(width: w * 1.15, height: w * 0.95)
+                    .position(x: w * 0.12, y: h * 0.10)
+                    .blur(radius: 36)
 
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            Color.teal.opacity(colorScheme == .dark ? 0.22 : 0.18),
-                            Color.clear
-                        ],
-                        center: .center,
-                        startRadius: 10,
-                        endRadius: 220
+                // Electric cobalt / violet prism bloom (right-mid)
+                Ellipse()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                Color(red: 0.46, green: 0.30, blue: 1.00).opacity(colorScheme == .dark ? 0.52 : 0.34),
+                                Color(red: 0.20, green: 0.52, blue: 1.00).opacity(colorScheme == .dark ? 0.24 : 0.16),
+                                Color.clear
+                            ],
+                            center: .center,
+                            startRadius: 10,
+                            endRadius: w * 0.68
+                        )
                     )
-                )
-                .frame(width: 400, height: 400)
-                .offset(x: -90, y: 290)
+                    .frame(width: w * 1.10, height: w * 1.05)
+                    .position(x: w * 0.92, y: h * 0.44)
+                    .blur(radius: 42)
+
+                // Aqua / emerald liquid glow (bottom-left)
+                Ellipse()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                Color(red: 0.06, green: 0.84, blue: 0.78).opacity(colorScheme == .dark ? 0.42 : 0.34),
+                                Color(red: 0.14, green: 0.50, blue: 0.92).opacity(colorScheme == .dark ? 0.16 : 0.10),
+                                Color.clear
+                            ],
+                            center: .center,
+                            startRadius: 10,
+                            endRadius: w * 0.60
+                        )
+                    )
+                    .frame(width: w * 1.05, height: w * 0.90)
+                    .position(x: w * 0.18, y: h * 0.84)
+                    .blur(radius: 40)
+            }
+            .frame(width: w, height: h)
+            .clipped()
         }
         .ignoresSafeArea()
+        .allowsHitTesting(false)
     }
 }
 
-// MARK: - Liquid Glass Card Surface
+extension View {
+    func liquidGlassScreenBackground() -> some View {
+        self.background(LiquidGlassBackground())
+    }
+}
+
+// MARK: - Optical Liquid Glass Card Surface (iOS 26 .glassEffect when Xcode 26 + High-Fidelity Multi-Layer Glass on Xcode 16)
 struct LiquidGlassCardModifier: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     var cornerRadius: CGFloat = 22
     var tint: Color = .clear
-    var padding: CGFloat = 16
+    var padding: CGFloat = 14
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            content
+                .padding(padding)
+                .glassEffect(
+                    tint == .clear ? .regular : .regular.tint(tint.opacity(0.22)),
+                    in: shape
+                )
+        } else {
+            opticalGlassBody(content: content, shape: shape)
+        }
+        #else
+        opticalGlassBody(content: content, shape: shape)
+        #endif
+    }
+
+    @ViewBuilder
+    private func opticalGlassBody(content: Content, shape: RoundedRectangle) -> some View {
         content
             .padding(padding)
             .background {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
+
                     if tint != .clear {
-                        shape.fill(tint.opacity(colorScheme == .dark ? 0.12 : 0.09))
+                        shape.fill(tint.opacity(colorScheme == .dark ? 0.16 : 0.10))
                     }
+
+                    // Internal liquid refraction gradient
                     shape.fill(
                         LinearGradient(
                             colors: [
-                                Color.white.opacity(colorScheme == .dark ? 0.16 : 0.55),
-                                Color.white.opacity(colorScheme == .dark ? 0.03 : 0.12),
-                                Color.clear
+                                Color.white.opacity(colorScheme == .dark ? 0.22 : 0.68),
+                                Color.white.opacity(colorScheme == .dark ? 0.05 : 0.20),
+                                Color.clear,
+                                Color.cyan.opacity(colorScheme == .dark ? 0.08 : 0.06)
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
                     )
+
+                    // Top curved glass specular lens sheen
+                    VStack(spacing: 0) {
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(colorScheme == .dark ? 0.24 : 0.55),
+                                Color.white.opacity(0.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 28)
+                        Spacer(minLength: 0)
+                    }
+                    .clipShape(shape)
                 }
             }
             .overlay {
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color.white.opacity(colorScheme == .dark ? 0.42 : 0.85),
-                            Color.white.opacity(colorScheme == .dark ? 0.10 : 0.28),
-                            Color.white.opacity(colorScheme == .dark ? 0.22 : 0.55)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 0.9
-                )
+                // Crisp double-edge specular refraction rim
+                ZStack {
+                    shape.strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(colorScheme == .dark ? 0.68 : 0.95),
+                                Color.white.opacity(colorScheme == .dark ? 0.14 : 0.35),
+                                Color.cyan.opacity(colorScheme == .dark ? 0.30 : 0.22),
+                                Color.white.opacity(colorScheme == .dark ? 0.42 : 0.78)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1.15
+                    )
+                }
             }
             .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.09),
-                radius: 16,
+                color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.10),
+                radius: 14,
                 x: 0,
-                y: 8
+                y: 7
             )
     }
 }
@@ -131,13 +195,13 @@ extension View {
     func liquidGlassCard(
         cornerRadius: CGFloat = 22,
         tint: Color = .clear,
-        padding: CGFloat = 16
+        padding: CGFloat = 14
     ) -> some View {
         modifier(LiquidGlassCardModifier(cornerRadius: cornerRadius, tint: tint, padding: padding))
     }
 }
 
-// MARK: - Liquid Glass Capsule Chip / Badge
+// MARK: - Liquid Glass Capsule Badge & Filter Chip
 struct LiquidGlassBadge: View {
     @Environment(\.colorScheme) private var colorScheme
     let text: String
@@ -156,23 +220,37 @@ struct LiquidGlassBadge: View {
                 .lineLimit(1)
         }
         .foregroundStyle(isSolid ? Color.white : tint)
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background {
-            Capsule()
-                .fill(
-                    isSolid
-                        ? AnyShapeStyle(tint.gradient)
-                        : AnyShapeStyle(tint.opacity(colorScheme == .dark ? 0.20 : 0.14))
+            ZStack {
+                if isSolid {
+                    Capsule().fill(tint.gradient)
+                } else {
+                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(tint.opacity(colorScheme == .dark ? 0.24 : 0.15))
+                }
+                Capsule().fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.28), Color.clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
                 )
+            }
         }
         .overlay {
             Capsule()
                 .strokeBorder(
-                    isSolid
-                        ? Color.white.opacity(0.35)
-                        : tint.opacity(colorScheme == .dark ? 0.45 : 0.32),
-                    lineWidth: 0.75
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(isSolid ? 0.55 : 0.42),
+                            tint.opacity(0.45)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 0.85
                 )
         }
     }
@@ -182,6 +260,7 @@ struct LiquidGlassFilterChip: View {
     @Environment(\.colorScheme) private var colorScheme
     let title: String
     var count: Int? = nil
+    var icon: String? = nil
     var tint: Color = .blue
     let isSelected: Bool
     let action: () -> Void
@@ -189,8 +268,13 @@ struct LiquidGlassFilterChip: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
+                if let icon = icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 11, weight: .semibold))
+                }
                 Text(title)
                     .font(.caption.weight(.semibold))
+                    .lineLimit(1)
                 if let count = count {
                     Text("\(count)")
                         .font(.caption2.monospacedDigit().weight(.bold))
@@ -199,8 +283,8 @@ struct LiquidGlassFilterChip: View {
                         .background(
                             Capsule().fill(
                                 isSelected
-                                    ? Color.white.opacity(0.24)
-                                    : Color.primary.opacity(0.08)
+                                    ? Color.white.opacity(0.26)
+                                    : Color.primary.opacity(0.10)
                             )
                         )
                 }
@@ -217,7 +301,10 @@ struct LiquidGlassFilterChip: View {
                     }
                     Capsule().fill(
                         LinearGradient(
-                            colors: [Color.white.opacity(isSelected ? 0.28 : 0.16), Color.clear],
+                            colors: [
+                                Color.white.opacity(isSelected ? 0.36 : (colorScheme == .dark ? 0.18 : 0.55)),
+                                Color.clear
+                            ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
@@ -226,11 +313,18 @@ struct LiquidGlassFilterChip: View {
             }
             .overlay {
                 Capsule().strokeBorder(
-                    Color.white.opacity(isSelected ? 0.48 : (colorScheme == .dark ? 0.22 : 0.65)),
-                    lineWidth: 0.8
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(isSelected ? 0.72 : (colorScheme == .dark ? 0.45 : 0.85)),
+                            Color.white.opacity(isSelected ? 0.25 : 0.14)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.0
                 )
             }
-            .shadow(color: isSelected ? tint.opacity(0.35) : .clear, radius: 8, y: 3)
+            .shadow(color: isSelected ? tint.opacity(0.42) : Color.black.opacity(0.14), radius: 8, y: 3)
         }
         .buttonStyle(.plain)
     }
@@ -241,29 +335,38 @@ struct LiquidGlassPrimaryButtonStyle: ButtonStyle {
     var tint: Color = .blue
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         configuration.label
             .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
             .foregroundStyle(.white)
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
             .padding(.vertical, 12)
             .background {
                 ZStack {
                     shape.fill(tint.gradient)
                     shape.fill(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.32), Color.clear],
+                            colors: [Color.white.opacity(0.42), Color.white.opacity(0.06), Color.clear],
                             startPoint: .top,
-                            endPoint: .center
+                            endPoint: .bottom
                         )
                     )
                 }
             }
             .overlay {
-                shape.strokeBorder(Color.white.opacity(0.45), lineWidth: 0.9)
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.72), Color.white.opacity(0.22)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.1
+                )
             }
-            .shadow(color: tint.opacity(0.32), radius: 10, x: 0, y: 5)
+            .shadow(color: tint.opacity(0.42), radius: 12, x: 0, y: 5)
             .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
             .opacity(configuration.isPressed ? 0.90 : 1.0)
             .animation(.spring(response: 0.25, dampingFraction: 0.75), value: configuration.isPressed)
@@ -275,37 +378,47 @@ struct LiquidGlassSecondaryButtonStyle: ButtonStyle {
     var tint: Color = .primary
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         configuration.label
             .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
             .foregroundStyle(tint)
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
             .background {
                 ZStack {
                     shape.fill(.ultraThinMaterial)
                     shape.fill(
                         LinearGradient(
-                            colors: [Color.white.opacity(colorScheme == .dark ? 0.14 : 0.45), Color.clear],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+                            colors: [Color.white.opacity(colorScheme == .dark ? 0.20 : 0.62), Color.clear],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
                     )
                 }
             }
             .overlay {
                 shape.strokeBorder(
-                    Color.white.opacity(colorScheme == .dark ? 0.28 : 0.72),
-                    lineWidth: 0.85
+                    LinearGradient(
+                        colors: [
+                            Color.white.opacity(colorScheme == .dark ? 0.50 : 0.88),
+                            Color.white.opacity(0.16)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.0
                 )
             }
+            .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 4)
             .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
             .animation(.spring(response: 0.25, dampingFraction: 0.75), value: configuration.isPressed)
     }
 }
 
-// MARK: - Glass Input Field
+// MARK: - Glass Input Row
 struct LiquidGlassInputRow<Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     let icon: String
@@ -322,16 +435,29 @@ struct LiquidGlassInputRow<Content: View>: View {
             Image(systemName: icon)
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(.secondary)
-                .frame(width: 20)
+                .frame(width: 18)
             content
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background {
-            shape.fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
+            ZStack {
+                shape.fill(.ultraThinMaterial)
+                shape.fill(Color.white.opacity(colorScheme == .dark ? 0.06 : 0.25))
+            }
         }
         .overlay {
-            shape.strokeBorder(Color.white.opacity(colorScheme == .dark ? 0.16 : 0.55), lineWidth: 0.75)
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: [
+                        Color.white.opacity(colorScheme == .dark ? 0.36 : 0.78),
+                        Color.white.opacity(0.12)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                lineWidth: 0.95
+            )
         }
     }
 }
@@ -360,12 +486,12 @@ struct AppIconView: View {
     let appName: String
     let appID: String
     var status: AppAvailabilityStatus = .unchecked
-    var size: CGFloat = 50
+    var size: CGFloat = 48
 
     @State private var loadedImage: UIImage?
     @State private var attemptedURL: String?
 
-    private var cornerRadius: CGFloat { size * 0.225 }
+    private var cornerRadius: CGFloat { size * 0.23 }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -385,26 +511,26 @@ struct AppIconView: View {
             .overlay {
                 shape.strokeBorder(
                     LinearGradient(
-                        colors: [Color.white.opacity(0.60), Color.white.opacity(0.14)],
+                        colors: [Color.white.opacity(0.72), Color.white.opacity(0.16)],
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     ),
-                    lineWidth: 0.9
+                    lineWidth: 1.0
                 )
             }
-            .shadow(color: Color.black.opacity(0.22), radius: 6, x: 0, y: 3)
+            .shadow(color: Color.black.opacity(0.24), radius: 6, x: 0, y: 3)
 
             if status == .deletedGlobally || status == .deletedInRUAvailableUS {
                 Circle()
                     .fill(status == .deletedGlobally ? Color.red : Color.orange)
-                    .frame(width: max(12, size * 0.26), height: max(12, size * 0.26))
+                    .frame(width: max(13, size * 0.28), height: max(13, size * 0.28))
                     .overlay {
                         Image(systemName: status == .deletedGlobally ? "archivebox.fill" : "globe")
                             .font(.system(size: max(7, size * 0.14), weight: .bold))
                             .foregroundStyle(.white)
                     }
                     .overlay {
-                        Circle().strokeBorder(Color.white.opacity(0.85), lineWidth: 1.2)
+                        Circle().strokeBorder(Color.white.opacity(0.9), lineWidth: 1.2)
                     }
                     .offset(x: 3, y: 3)
             }
@@ -423,7 +549,7 @@ struct AppIconView: View {
                 endPoint: .bottomTrailing
             )
             LinearGradient(
-                colors: [Color.white.opacity(0.35), Color.clear],
+                colors: [Color.white.opacity(0.40), Color.clear],
                 startPoint: .top,
                 endPoint: .center
             )
@@ -431,12 +557,12 @@ struct AppIconView: View {
                 Image(systemName: symbol)
                     .font(.system(size: size * 0.42, weight: .semibold))
                     .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
+                    .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
             } else {
                 Text(style.monogram)
                     .font(.system(size: size * 0.36, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.2), radius: 2, y: 1)
+                    .shadow(color: .black.opacity(0.22), radius: 2, y: 1)
             }
         }
     }
@@ -491,33 +617,33 @@ struct AppIconView: View {
         }
 
         if lower.contains("сбер") {
-            return FallbackVisual(colors: [Color(red: 0.10, green: 0.68, blue: 0.35), Color(red: 0.04, green: 0.45, blue: 0.28)], symbol: "building.columns.fill", monogram: monogram)
+            return FallbackVisual(colors: [Color(red: 0.10, green: 0.72, blue: 0.36), Color(red: 0.04, green: 0.45, blue: 0.28)], symbol: "building.columns.fill", monogram: monogram)
         }
         if lower.contains("т-банк") || lower.contains("тинькофф") || lower.contains("т-инвест") || lower.contains("т-бизнес") {
-            return FallbackVisual(colors: [Color(red: 0.98, green: 0.80, blue: 0.14), Color(red: 0.86, green: 0.58, blue: 0.06)], symbol: "creditcard.fill", monogram: monogram)
+            return FallbackVisual(colors: [Color(red: 0.99, green: 0.82, blue: 0.16), Color(red: 0.86, green: 0.58, blue: 0.06)], symbol: "creditcard.fill", monogram: monogram)
         }
         if lower.contains("альфа") {
-            return FallbackVisual(colors: [Color(red: 0.92, green: 0.18, blue: 0.18), Color(red: 0.64, green: 0.08, blue: 0.14)], symbol: "banknote.fill", monogram: monogram)
+            return FallbackVisual(colors: [Color(red: 0.94, green: 0.18, blue: 0.18), Color(red: 0.64, green: 0.08, blue: 0.14)], symbol: "banknote.fill", monogram: monogram)
         }
         if lower.contains("втб") || lower.contains("газпром") || lower.contains("открытие") || lower.contains("псб") || lower.contains("банк") {
-            return FallbackVisual(colors: [Color(red: 0.12, green: 0.45, blue: 0.92), Color(red: 0.08, green: 0.24, blue: 0.68)], symbol: "building.columns.fill", monogram: monogram)
+            return FallbackVisual(colors: [Color(red: 0.12, green: 0.48, blue: 0.96), Color(red: 0.08, green: 0.24, blue: 0.70)], symbol: "building.columns.fill", monogram: monogram)
         }
         if lower.contains("яндекс") {
             return FallbackVisual(colors: [Color(red: 0.96, green: 0.24, blue: 0.20), Color(red: 0.98, green: 0.64, blue: 0.12)], symbol: nil, monogram: "Я")
         }
         if lower.contains("vpn") || lower.contains("amnezia") || lower.contains("wireguard") || lower.contains("adguard") {
-            return FallbackVisual(colors: [Color(red: 0.15, green: 0.72, blue: 0.78), Color(red: 0.12, green: 0.38, blue: 0.74)], symbol: "shield.lefthalf.filled", monogram: monogram)
+            return FallbackVisual(colors: [Color(red: 0.14, green: 0.76, blue: 0.84), Color(red: 0.12, green: 0.38, blue: 0.76)], symbol: "shield.lefthalf.filled", monogram: monogram)
         }
         if lower.contains("2гис") || lower.contains("карт") || lower.contains("навигатор") {
-            return FallbackVisual(colors: [Color(red: 0.24, green: 0.74, blue: 0.34), Color(red: 0.10, green: 0.52, blue: 0.62)], symbol: "map.fill", monogram: monogram)
+            return FallbackVisual(colors: [Color(red: 0.24, green: 0.76, blue: 0.34), Color(red: 0.10, green: 0.52, blue: 0.64)], symbol: "map.fill", monogram: monogram)
         }
 
         let palettes: [[Color]] = [
             [Color(red: 0.20, green: 0.54, blue: 0.98), Color(red: 0.36, green: 0.30, blue: 0.92)],
-            [Color(red: 0.14, green: 0.72, blue: 0.80), Color(red: 0.12, green: 0.46, blue: 0.82)],
-            [Color(red: 0.58, green: 0.34, blue: 0.96), Color(red: 0.84, green: 0.26, blue: 0.64)],
+            [Color(red: 0.14, green: 0.74, blue: 0.84), Color(red: 0.12, green: 0.46, blue: 0.84)],
+            [Color(red: 0.58, green: 0.34, blue: 0.98), Color(red: 0.84, green: 0.26, blue: 0.64)],
             [Color(red: 0.95, green: 0.48, blue: 0.22), Color(red: 0.86, green: 0.22, blue: 0.44)],
-            [Color(red: 0.16, green: 0.68, blue: 0.54), Color(red: 0.10, green: 0.44, blue: 0.58)]
+            [Color(red: 0.16, green: 0.70, blue: 0.56), Color(red: 0.10, green: 0.44, blue: 0.60)]
         ]
         let hash = abs(appID.hashValue)
         return FallbackVisual(colors: palettes[hash % palettes.count], symbol: nil, monogram: monogram)
